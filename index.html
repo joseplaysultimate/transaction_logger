@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Transaction Logger</title>
+  <meta name="description" content="Log real estate receipts and notes to Google Sheets.">
+  <meta name="theme-color" content="#0b5cff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tx Logger">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button id="btn-back" class="icon-btn" aria-label="Back" hidden>‹</button>
+    <h1 id="title">Transaction Logger</h1>
+    <button id="btn-settings" class="icon-btn" aria-label="Settings">⚙︎</button>
+  </header>
+
+  <main id="app">
+    <!-- SETUP -->
+    <section id="screen-setup" class="screen" hidden>
+      <h2>Connect</h2>
+      <p class="muted">Ask the log owner for an invite link, or paste the setup code from it.</p>
+      <label class="field">Setup code
+        <textarea id="setup-code" rows="3" placeholder="Paste setup code or invite link" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      </label>
+      <div class="row">
+        <button id="btn-paste-code" class="btn secondary">Paste</button>
+        <button id="btn-use-code" class="btn primary">Connect</button>
+      </div>
+      <details class="manual">
+        <summary>Enter details manually</summary>
+        <label class="field">Web App URL
+          <input id="set-url" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off">
+        </label>
+        <label class="field">Personal token
+          <input id="set-token" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </label>
+        <button id="btn-save-manual" class="btn primary block">Connect</button>
+      </details>
+      <div id="setup-status" class="status" hidden></div>
+
+      <div id="settings-extra" hidden>
+        <hr>
+        <p id="signed-in" class="strong"></p>
+        <p id="lists-updated" class="muted small"></p>
+        <div class="row">
+          <button id="btn-refresh" class="btn secondary">Refresh lists</button>
+          <button id="btn-disconnect" class="btn danger-outline">Disconnect</button>
+        </div>
+      </div>
+      <p class="muted small note">On iPhone, set this up inside the app opened from your Home Screen: Safari and Home Screen apps keep separate settings.</p>
+    </section>
+
+    <!-- SAFARI INVITE -->
+    <section id="screen-invite" class="screen" hidden>
+      <h2>You're invited</h2>
+      <p id="invite-who" class="strong"></p>
+      <ol class="steps">
+        <li><button id="btn-copy-code" class="btn primary block">1. Copy setup code</button></li>
+        <li>Tap the <b>Share</b> button <span aria-hidden="true">⎋</span> at the bottom of Safari.</li>
+        <li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+        <li>Open <b>Tx Logger</b> from your Home Screen and tap <b>Paste</b> → <b>Connect</b>.</li>
+      </ol>
+      <div id="invite-status" class="status" hidden></div>
+      <button id="btn-invite-continue" class="btn ghost block">Continue in Safari instead</button>
+    </section>
+
+    <!-- HOME -->
+    <section id="screen-home" class="screen" hidden>
+      <div id="onboard-card" class="card warn" hidden>
+        <h3>Add your properties</h3>
+        <p>Your log is connected, but its <b>Properties</b> tab is empty. Open the Google Sheet, fill in the Properties and Lists tabs, then check again.</p>
+        <button id="btn-check-again" class="btn secondary block">Check again</button>
+      </div>
+      <div id="pending-bar" class="pending" hidden>
+        <button id="btn-drafts" class="chip">Drafts <span id="count-drafts" class="badge">0</span></button>
+        <button id="btn-sync" class="chip">Unsent <span id="count-queue" class="badge">0</span> · Sync now</button>
+      </div>
+      <div class="home-actions">
+        <label class="big-btn primary">
+          <input id="in-camera" type="file" accept="image/*" capture="environment" hidden>
+          <span class="big-icon" aria-hidden="true">📷</span>Take Photo
+        </label>
+        <label class="big-btn">
+          <input id="in-library" type="file" accept="image/*" hidden>
+          <span class="big-icon" aria-hidden="true">🖼️</span>Choose Existing
+        </label>
+        <button id="btn-text" class="big-btn">
+          <span class="big-icon" aria-hidden="true">✏️</span>Text Only
+        </button>
+      </div>
+      <p id="offline-note" class="muted small center" hidden>Offline: you can still capture and save drafts.</p>
+    </section>
+
+    <!-- CONTEXT -->
+    <section id="screen-context" class="screen" hidden>
+      <div id="thumb-wrap" class="thumb-wrap" hidden><img id="thumb" alt="Receipt preview"></div>
+      <label class="field">Details
+        <textarea id="note" rows="4" placeholder="Add details, e.g., lunch with plumber for Unit 2"></textarea>
+      </label>
+      <div class="bottom-actions">
+        <button id="btn-draft" class="btn secondary">Save draft</button>
+        <button id="btn-process" class="btn primary grow">Process</button>
+      </div>
+    </section>
+
+    <!-- LOADING -->
+    <section id="screen-loading" class="screen center" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="loading-text">Reading receipt…</p>
+    </section>
+
+    <!-- ERROR -->
+    <section id="screen-error" class="screen" hidden>
+      <div class="card danger">
+        <h3>Couldn't process</h3>
+        <p id="error-text"></p>
+      </div>
+      <div class="stack">
+        <button id="btn-retry" class="btn primary block">Retry</button>
+        <button id="btn-manual" class="btn secondary block">Fill in manually</button>
+        <button id="btn-error-draft" class="btn ghost block">Save as draft</button>
+      </div>
+    </section>
+
+    <!-- REVIEW -->
+    <section id="screen-review" class="screen" hidden>
+      <div id="summary" class="summary"></div>
+      <div id="cards"></div>
+      <div class="sticky-save">
+        <p id="save-hint" class="muted small center"></p>
+        <button id="btn-save" class="btn primary block xl">Save to Log</button>
+      </div>
+    </section>
+
+    <!-- DONE -->
+    <section id="screen-done" class="screen center" hidden>
+      <div class="check" aria-hidden="true">✓</div>
+      <h2 id="done-title">Saved</h2>
+      <p id="done-text" class="muted"></p>
+      <a id="done-link" href="#" target="_blank" rel="noopener" hidden>View receipt</a>
+      <button id="btn-another" class="btn primary block xl">Log another</button>
+    </section>
+
+    <!-- DRAFTS -->
+    <section id="screen-drafts" class="screen" hidden>
+      <h2>Drafts</h2>
+      <p class="muted small">Captured while offline or saved for later. Tap one to process it.</p>
+      <div id="draft-list"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

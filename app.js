@@ -1,0 +1,913 @@
+'use strict';
+
+/* ═════════════ Utilities ═════════════ */
+const $ = (id) => document.getElementById(id);
+
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+};
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value') e.value = v;
+    else if (v === true) e.setAttribute(k, '');
+    else e.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return e;
+}
+
+function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+function todayStr() { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+function nowStr() { const d = new Date(); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+const money = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const t = $('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => navigator.standalone === true ||
+  (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+
+/* ═════════════ Name matching (typo guard) ═════════════ */
+function norm(s) {
+  return String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9 ]+/g, '').replace(/\s+/g, ' ').trim();
+}
+function cleanName(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+
+function lev(a, b) {
+  if (a === b) return 0;
+  const m = a.length, n = b.length;
+  if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+/** Returns {exact: name} when the same after normalizing, {close: name} for a likely typo, or {}. */
+function matchName(name, list) {
+  const n = norm(name);
+  if (!n) return {};
+  let best = null, bestD = Infinity;
+  for (const c of list) {
+    const cn = norm(c);
+    if (!cn) continue;
+    if (cn === n) return { exact: c };
+    const d = lev(n, cn);
+    const limit = Math.max(2, Math.floor(Math.max(n.length, cn.length) * 0.2));
+    const contains = (cn.length >= 4 && n.length >= 4) && (cn.includes(n) || n.includes(cn));
+    if ((d <= limit || contains) && d < bestD) { best = c; bestD = d; }
+  }
+  return best ? { close: best } : {};
+}
+
+/* ═════════════ IndexedDB (drafts + unsent queue) ═════════════ */
+const idb = (() => {
+  let dbp;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('txlogger', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('drafts', { keyPath: 'id' });
+      r.result.createObjectStore('queue', { keyPath: 'id' });
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode);
+      const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req ? req.result : undefined);
+      t.onerror = () => rej(t.error);
+    });
+  };
+  return {
+    all: (s) => tx(s, 'readonly', (st) => st.getAll()).catch(() => []),
+    put: (s, v) => tx(s, 'readwrite', (st) => st.put(v)),
+    del: (s, k) => tx(s, 'readwrite', (st) => st.delete(k)),
+  };
+})();
+
+/* ═════════════ State ═════════════ */
+const state = {
+  settings: LS.get('txl.settings', null), // {url, token}
+  config: LS.get('txl.config', null),     // {properties, accounts, reasons, contacts, user}
+  configAt: LS.get('txl.configAt', null),
+  image: null,     // {dataUrl, b64, mime}
+  note: '',
+  draftId: null,
+  fields: null,
+  clientId: null,
+  open: new Set(),
+  missingAtStart: new Set(),
+  confirmedNew: new Set(),
+  screen: null,
+  inviteCode: null,
+  syncing: false,
+};
+
+/* ═════════════ Server API ═════════════ */
+class NetError extends Error {}
+
+async function api(method, payload, settings = state.settings) {
+  if (!settings) throw new Error('Not connected');
+  let res;
+  try {
+    if (method === 'GET') {
+      const sep = settings.url.includes('?') ? '&' : '?';
+      res = await fetch(`${settings.url}${sep}token=${encodeURIComponent(settings.token)}`, { cache: 'no-store' });
+    } else {
+      res = await fetch(settings.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids a CORS preflight Apps Script can't answer
+        body: JSON.stringify({ ...payload, token: settings.token }),
+      });
+    }
+  } catch {
+    throw new NetError('No connection');
+  }
+  let data;
+  try { data = await res.json(); } catch {
+    throw new Error(`Unexpected response from the server (HTTP ${res.status}). Check the Web App URL and that it is deployed with access "Anyone".`);
+  }
+  if (!data.ok) throw new Error(data.error || 'Server error');
+  return data;
+}
+
+async function loadConfig(settings = state.settings) {
+  const d = await api('GET', null, settings);
+  const cfg = {
+    properties: d.properties || [], accounts: d.accounts || [], reasons: d.reasons || [],
+    contacts: d.contacts || [], user: d.user || '',
+  };
+  return cfg;
+}
+
+function saveConfig(cfg) {
+  state.config = cfg; state.configAt = Date.now();
+  LS.set('txl.config', cfg); LS.set('txl.configAt', state.configAt);
+}
+
+async function refreshConfig(silent) {
+  try {
+    saveConfig(await loadConfig());
+    if (state.screen === 'home') renderHome();
+    if (!silent) toast('Lists updated');
+  } catch (e) {
+    if (e instanceof NetError) { if (!silent) toast('Offline: using saved lists'); }
+    else toast(e.message, 5000);
+  }
+}
+
+/* ═════════════ Navigation ═════════════ */
+const TITLES = {
+  setup: 'Settings', invite: 'Set up', home: 'Transaction Logger', context: 'Details', loading: 'Processing',
+  error: 'Problem', review: 'Review', done: 'Saved', drafts: 'Drafts',
+};
+const BACK = { setup: 'home', context: 'home', error: 'context', review: 'context', drafts: 'home', done: 'home' };
+
+function show(name) {
+  document.querySelectorAll('.screen').forEach((s) => { s.hidden = s.id !== 'screen-' + name; });
+  state.screen = name;
+  $('title').textContent = TITLES[name] || 'Transaction Logger';
+  const back = BACK[name];
+  $('btn-back').hidden = !back || (name === 'setup' && !state.settings) || name === 'done';
+  $('btn-settings').hidden = name === 'setup' || name === 'invite';
+  window.scrollTo(0, 0);
+  if (name === 'home') renderHome();
+}
+
+$('btn-back').addEventListener('click', () => {
+  const target = BACK[state.screen];
+  if (target === 'home') resetFlow();
+  show(target || 'home');
+});
+$('btn-settings').addEventListener('click', () => openSettings());
+
+/* ═════════════ Setup / invite ═════════════ */
+function decodeCode(raw) {
+  raw = String(raw || '').trim();
+  const m = raw.match(/#join=([A-Za-z0-9_\-+/=]+)/);
+  const code = (m ? m[1] : raw).replace(/\s+/g, '');
+  const b64 = code.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+  const padded = b64 + '==='.slice((b64.length + 3) % 4);
+  const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+  const o = JSON.parse(new TextDecoder().decode(bytes));
+  if (!o.u || !o.t) throw new Error('bad code');
+  return { url: o.u, token: o.t };
+}
+
+function setStatus(id, msg, kind) {
+  const s = $(id);
+  s.textContent = msg; s.hidden = !msg;
+  s.className = 'status' + (kind ? ' ' + kind : '');
+}
+
+async function connect(settings) {
+  setStatus('setup-status', 'Connecting…');
+  if (state.screen !== 'setup') show('setup');
+  try {
+    const cfg = await loadConfig(settings);
+    state.settings = settings; LS.set('txl.settings', settings);
+    saveConfig(cfg);
+    setStatus('setup-status', `Connected. Signed in as ${cfg.user}.`, 'ok');
+    setTimeout(() => { if (state.screen === 'setup') show('home'); }, 900);
+    syncQueue();
+  } catch (e) {
+    setStatus('setup-status', e instanceof NetError
+      ? 'No connection. Try again when you are online.'
+      : `Could not connect: ${e.message}`, 'error');
+  }
+}
+
+function openSettings() {
+  show('setup');
+  const s = state.settings;
+  $('settings-extra').hidden = !s;
+  $('set-url').value = s ? s.url : '';
+  $('set-token').value = s ? s.token : '';
+  setStatus('setup-status', '');
+  if (s && state.config) {
+    $('signed-in').textContent = `Signed in as ${state.config.user || '?'}`;
+    $('lists-updated').textContent = state.configAt
+      ? `Lists last updated ${new Date(state.configAt).toLocaleString()}` : '';
+  }
+}
+
+$('btn-paste-code').addEventListener('click', async () => {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t) $('setup-code').value = t.trim();
+  } catch {
+    toast('Long-press the box and tap Paste');
+    $('setup-code').focus();
+  }
+});
+$('btn-use-code').addEventListener('click', () => {
+  let s;
+  try { s = decodeCode($('setup-code').value); } catch {
+    return setStatus('setup-status', 'That setup code is not valid. Copy it again from the invite link.', 'error');
+  }
+  connect(s);
+});
+$('btn-save-manual').addEventListener('click', () => {
+  const url = $('set-url').value.trim(), token = $('set-token').value.trim();
+  if (!/^https:\/\/script\.google(usercontent)?\.com\/.+/.test(url)) {
+    return setStatus('setup-status', 'The Web App URL should start with https://script.google.com/', 'error');
+  }
+  if (!token) return setStatus('setup-status', 'Enter your token.', 'error');
+  connect({ url, token });
+});
+$('btn-refresh').addEventListener('click', async () => {
+  await refreshConfig(false);
+  openSettings();
+});
+$('btn-disconnect').addEventListener('click', () => {
+  if (!confirm('Disconnect this phone? Drafts and unsent items stay on the phone.')) return;
+  state.settings = null; state.config = null;
+  LS.del('txl.settings'); LS.del('txl.config'); LS.del('txl.configAt');
+  openSettings();
+});
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {
+    const ta = el('textarea', { value: text, readonly: true, style: 'position:fixed;top:-100px' });
+    document.body.append(ta); ta.select(); ta.setSelectionRange(0, text.length);
+    let ok = false; try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+    ta.remove(); return ok;
+  }
+}
+
+function showInvite(settings, code) {
+  state.inviteCode = code;
+  show('invite');
+  $('invite-who').textContent = 'Checking invite…';
+  loadConfig(settings).then((cfg) => {
+    $('invite-who').textContent = `This invite signs you in as ${cfg.user}.`;
+  }).catch((e) => {
+    $('invite-who').textContent = e instanceof NetError ? 'You appear to be offline.' : `Problem with this invite: ${e.message}`;
+  });
+  $('btn-invite-continue').onclick = () => connect(settings);
+}
+$('btn-copy-code').addEventListener('click', async () => {
+  const ok = await copyText(state.inviteCode || '');
+  setStatus('invite-status', ok ? 'Setup code copied. Now add the app to your Home Screen.' : `Copy failed. Setup code: ${state.inviteCode}`, ok ? 'ok' : 'error');
+});
+
+/* ═════════════ Home ═════════════ */
+async function updateCounts() {
+  const [drafts, queue] = await Promise.all([idb.all('drafts'), idb.all('queue')]);
+  $('count-drafts').textContent = drafts.length;
+  $('count-queue').textContent = queue.length;
+  $('btn-drafts').hidden = !drafts.length;
+  $('btn-sync').hidden = !queue.length;
+  $('pending-bar').hidden = !drafts.length && !queue.length;
+}
+
+function renderHome() {
+  $('onboard-card').hidden = !(state.config && state.config.properties.length === 0);
+  $('offline-note').hidden = navigator.onLine;
+  updateCounts();
+}
+
+$('btn-check-again').addEventListener('click', () => refreshConfig(false));
+$('btn-text').addEventListener('click', () => startContext(null));
+$('btn-drafts').addEventListener('click', () => openDrafts());
+$('btn-sync').addEventListener('click', () => syncQueue(true));
+for (const id of ['in-camera', 'in-library']) {
+  $(id).addEventListener('change', async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    try { startContext(await resizeImage(file)); } catch (e) { toast(e.message, 4000); }
+  });
+}
+
+function resizeImage(file, max = 1568, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      const s = Math.min(1, max / Math.max(w, h));
+      const c = document.createElement('canvas');
+      c.width = Math.round(w * s); c.height = Math.round(h * s);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height); // browsers apply EXIF orientation
+      URL.revokeObjectURL(url);
+      const dataUrl = c.toDataURL('image/jpeg', quality);
+      resolve({ dataUrl, b64: dataUrl.split(',')[1], mime: 'image/jpeg' });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image.')); };
+    img.src = url;
+  });
+}
+
+/* ═════════════ Context ═════════════ */
+function startContext(image, note = '', draftId = null) {
+  state.image = image; state.note = note; state.draftId = draftId;
+  $('thumb-wrap').hidden = !image;
+  if (image) $('thumb').src = image.dataUrl;
+  $('note').value = note;
+  show('context');
+  if (!image) setTimeout(() => $('note').focus(), 50);
+}
+
+$('btn-process').addEventListener('click', () => processEntry());
+$('btn-draft').addEventListener('click', () => saveDraft());
+$('btn-retry').addEventListener('click', () => processEntry());
+$('btn-manual').addEventListener('click', () => startReview({ date: todayStr(), time: nowStr() }));
+$('btn-error-draft').addEventListener('click', () => saveDraft());
+
+async function processEntry() {
+  if (state.screen === 'context') state.note = $('note').value.trim();
+  if (!state.image && !state.note) return toast('Add a photo or some details first');
+  if (!state.settings) return openSettings();
+  show('loading');
+  $('loading-text').textContent = state.image ? 'Reading receipt…' : 'Reading note…';
+  try {
+    const d = await api('POST', {
+      action: 'parse', text: state.note,
+      imageBase64: state.image ? state.image.b64 : null,
+      imageMime: state.image ? state.image.mime : null,
+      today: todayStr(), now: nowStr(),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    startReview(d.fields || {});
+  } catch (e) {
+    $('error-text').textContent = e instanceof NetError
+      ? "You're offline or the server can't be reached. Save a draft and process it later, or fill in the fields yourself (it will send when you're back online)."
+      : e.message;
+    show('error');
+  }
+}
+
+async function saveDraft() {
+  if (state.screen === 'context') state.note = $('note').value.trim();
+  if (!state.image && !state.note) return toast('Nothing to save yet');
+  await idb.put('drafts', { id: state.draftId || uuid(), note: state.note, image: state.image, createdAt: Date.now() });
+  toast('Draft saved');
+  resetFlow();
+  show('home');
+}
+
+/* ═════════════ Review ═════════════ */
+const ORDER = ['type', 'amount', 'when', 'property', 'unit', 'payee', 'payer', 'account', 'reason', 'other_people'];
+const LABEL = {
+  type: 'Type', amount: 'Amount', when: 'Date & time', property: 'Property', unit: 'Unit', payee: 'Payee',
+  payer: 'Payer', account: 'Account', reason: 'Reason', other_people: 'Other people',
+};
+
+const cfg = () => state.config || { properties: [], accounts: [], reasons: [], contacts: [] };
+const contactNames = () => cfg().contacts.map((c) => c.name);
+const findProp = (name) => cfg().properties.find((p) => norm(p.name) === norm(name));
+
+function startReview(fields) {
+  const f = {
+    date: fields.date || todayStr(), time: fields.time || nowStr(),
+    type: fields.type || null, amount: fields.amount ?? null, property: fields.property || null,
+    unit: fields.unit ?? null, payee: fields.payee || null, payer: fields.payer || null,
+    reason: fields.reason || null, account: fields.account || null,
+    other_people: Array.isArray(fields.other_people) ? fields.other_people : [],
+  };
+  if (f.property && !findProp(f.property)) f.property = null;
+  const p = f.property && findProp(f.property);
+  if (p && p.totalUnits <= 1) f.unit = 'None';
+  state.fields = f;
+  state.clientId = uuid();
+  state.confirmedNew = new Set();
+  state.open = new Set();
+  for (const k of ORDER) {
+    if (k === 'other_people') continue; // optional; reachable from the summary
+    if (!hasValue(k)) state.open.add(k);
+  }
+  // Snap names to the existing spelling; names not in the contact list get a card to confirm or fix.
+  const snap = (n) => matchName(n, contactNames()).exact || n;
+  if (f.payee) f.payee = snap(f.payee);
+  if (f.payer) f.payer = snap(f.payer);
+  f.other_people = f.other_people.map(snap);
+  for (const k of ['payee', 'payer']) {
+    if (f[k] && !matchName(f[k], contactNames()).exact) state.open.add(k);
+  }
+  if (f.other_people.some((n) => !matchName(n, contactNames()).exact)) state.open.add('other_people');
+  state.missingAtStart = new Set(state.open);
+  renderReview();
+  show('review');
+}
+
+function hasValue(k) {
+  const f = state.fields;
+  switch (k) {
+    case 'when': return !!(f.date && f.time);
+    case 'amount': return typeof f.amount === 'number' && f.amount > 0;
+    case 'other_people': return f.other_people.length > 0;
+    default: return f[k] !== null && f[k] !== undefined && f[k] !== '';
+  }
+}
+
+function isRequired(k) {
+  const t = state.fields.type;
+  return ['type', 'amount', 'when', 'property'].includes(k) ||
+    (k === 'payee' && t === 'Expense') || (k === 'payer' && t === 'Income');
+}
+
+function display(k) {
+  const f = state.fields;
+  switch (k) {
+    case 'amount': return money(f.amount);
+    case 'when': return `${f.date} ${f.time}`;
+    case 'unit': return f.unit === 'None' ? 'Whole property' : `Unit ${f.unit}`;
+    case 'other_people': return f.other_people.join(', ');
+    default: return String(f[k]);
+  }
+}
+
+function missingRequired() {
+  return ORDER.filter((k) => isRequired(k) && !hasValue(k));
+}
+
+function updateSaveHint() {
+  const m = missingRequired();
+  $('save-hint').textContent = m.length ? `Still needed: ${m.map((k) => LABEL[k]).join(', ')}` : 'Ready to save';
+}
+
+function renderReview() {
+  const sum = $('summary');
+  sum.replaceChildren();
+  for (const k of ORDER) {
+    if (state.open.has(k) || !hasValue(k)) continue;
+    sum.append(el('button', {
+      class: 'sum-item',
+      onclick: () => { state.open.add(k); renderReview(); scrollToCard(k); },
+    }, el('small', {}, LABEL[k]), el('span', {}, display(k))));
+  }
+  if (!state.open.has('other_people') && !hasValue('other_people')) {
+    sum.append(el('button', {
+      class: 'sum-item',
+      onclick: () => { state.open.add('other_people'); renderReview(); scrollToCard('other_people'); },
+    }, el('small', {}, 'Other people'), el('span', {}, '+ Add')));
+  }
+  const cards = $('cards');
+  cards.replaceChildren(...ORDER.filter((k) => state.open.has(k)).map(buildCard));
+  updateSaveHint();
+}
+
+function scrollToCard(k) {
+  const c = $('card-' + k);
+  if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function rerender() {
+  const y = window.scrollY;
+  renderReview();
+  window.scrollTo(0, y);
+}
+
+function cardShell(k, body) {
+  const filled = hasValue(k);
+  return el('div', { class: 'card' + (state.missingAtStart.has(k) && !filled ? ' missing' : ''), id: 'card-' + k },
+    el('div', { class: 'card-head' },
+      el('h3', {}, LABEL[k]),
+      filled ? el('span', { class: 'done-tag' }, '✓')
+        : isRequired(k) ? el('span', { class: 'req' }, 'Required') : el('span', { class: 'muted small' }, 'Optional')),
+    body);
+}
+
+function opt(label, selected, onclick, extra = '') {
+  return el('button', { class: `opt${selected ? ' sel' : ''}${extra ? ' ' + extra : ''}`, onclick }, label);
+}
+
+function buildCard(k) {
+  const f = state.fields;
+  switch (k) {
+    case 'type':
+      return cardShell(k, el('div', { class: 'opts two' },
+        ['Expense', 'Income'].map((t) => opt(t, f.type === t, () => {
+          f.type = t;
+          const need = t === 'Expense' ? 'payee' : 'payer';
+          if (!hasValue(need)) state.open.add(need);
+          rerender();
+        }))));
+
+    case 'amount': {
+      const input = el('input', {
+        type: 'text', inputmode: 'decimal', placeholder: '0.00', autocomplete: 'off',
+        value: f.amount ? String(f.amount) : '',
+        oninput: (e) => {
+          const v = parseFloat(String(e.target.value).replace(/[$,\s]/g, ''));
+          f.amount = Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null;
+          updateSaveHint();
+        },
+        onblur: () => rerender(),
+      });
+      return cardShell(k, input);
+    }
+
+    case 'when':
+      return cardShell(k, el('div', { class: 'opts two' },
+        el('input', { type: 'date', value: f.date, onchange: (e) => { f.date = e.target.value; updateSaveHint(); } }),
+        el('input', { type: 'time', value: f.time, onchange: (e) => { f.time = e.target.value; updateSaveHint(); } })));
+
+    case 'property': {
+      const props = cfg().properties;
+      if (!props.length) return cardShell(k, el('p', { class: 'muted' }, 'No properties yet. Add them in the Sheet’s Properties tab, then Settings → Refresh lists.'));
+      return cardShell(k, el('div', { class: 'opts' }, props.map((p) => opt(p.name, f.property === p.name, () => {
+        if (f.property !== p.name) {
+          f.property = p.name;
+          f.unit = p.totalUnits <= 1 ? 'None' : null;
+          if (p.totalUnits > 1) state.open.add('unit');
+        }
+        rerender();
+      }))));
+    }
+
+    case 'unit': {
+      const p = f.property && findProp(f.property);
+      if (!p) return cardShell(k, el('p', { class: 'muted' }, 'Choose a property first.'));
+      const noneBtn = opt('None (whole property)', f.unit === 'None', () => { f.unit = 'None'; rerender(); }, 'wide');
+      if (p.totalUnits <= 1) return cardShell(k, el('div', { class: 'opts' }, noneBtn));
+      if (p.totalUnits > 30) {
+        return cardShell(k, el('div', {},
+          el('div', { class: 'opts' }, noneBtn),
+          el('div', { class: 'inline' },
+            el('input', {
+              type: 'number', inputmode: 'numeric', min: 1, max: p.totalUnits,
+              placeholder: `Unit 1–${p.totalUnits}`, value: Number.isInteger(f.unit) ? f.unit : '',
+              onchange: (e) => {
+                const v = parseInt(e.target.value, 10);
+                f.unit = v >= 1 && v <= p.totalUnits ? v : null;
+                if (f.unit === null) toast(`Unit must be 1–${p.totalUnits}`);
+                rerender();
+              },
+            }))));
+      }
+      const nums = Array.from({ length: p.totalUnits }, (_, i) => i + 1);
+      return cardShell(k, el('div', {},
+        el('div', { class: 'opts' }, noneBtn),
+        el('div', { class: 'opts units', style: 'margin-top:8px' },
+          nums.map((n) => opt(String(n), f.unit === n, () => { f.unit = n; rerender(); })))));
+    }
+
+    case 'account':
+    case 'reason':
+      return cardShell(k, listPicker(k, k === 'account' ? cfg().accounts : cfg().reasons));
+
+    case 'payee':
+    case 'payer':
+      return cardShell(k, contactPicker(k, false));
+
+    case 'other_people':
+      return cardShell(k, contactPicker(k, true));
+  }
+  return el('div');
+}
+
+function listPicker(k, list) {
+  const f = state.fields;
+  const wrap = el('div');
+  const isCustom = f[k] && !list.some((v) => v === f[k]);
+  const grid = el('div', { class: 'opts' },
+    list.map((v) => opt(v, f[k] === v, () => { f[k] = v; rerender(); })),
+    isCustom ? opt(f[k], true, () => {}) : null,
+    opt('Custom…', false, () => { form.hidden = false; form.querySelector('input').focus(); }, 'new'),
+    f[k] ? opt('Clear', false, () => { f[k] = null; rerender(); }) : null);
+  const input = el('input', { type: 'text', placeholder: `Type a ${LABEL[k].toLowerCase()}`, autocapitalize: 'words' });
+  const apply = () => {
+    const v = cleanName(input.value);
+    if (!v) return;
+    const m = matchName(v, list);
+    f[k] = m.exact || v;
+    if (m.close && !m.exact && confirm(`Did you mean "${m.close}"?`)) f[k] = m.close;
+    rerender();
+  };
+  const form = el('div', { class: 'inline', hidden: true }, input, el('button', { class: 'btn primary', onclick: apply }, 'Set'));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
+  wrap.append(grid, form);
+  return wrap;
+}
+
+/** Searchable contact picker with "+ New" first, recent first, and a typo guard. */
+function contactPicker(k, multi) {
+  const f = state.fields;
+  const wrap = el('div');
+  const values = multi ? f.other_people : (f[k] ? [f[k]] : []);
+
+  const choose = (name) => {
+    if (multi) { if (!f.other_people.some((n) => norm(n) === norm(name))) f.other_people.push(name); }
+    else f[k] = name;
+    rerender();
+  };
+  const remove = (name) => {
+    if (multi) f.other_people = f.other_people.filter((n) => n !== name);
+    else f[k] = null;
+    rerender();
+  };
+  const replace = (from, to) => {
+    if (multi) f.other_people = f.other_people.map((n) => (n === from ? to : n));
+    else f[k] = to;
+    rerender();
+  };
+
+  // Current selection(s)
+  if (values.length) {
+    wrap.append(el('div', { class: 'selected-list' }, values.map((v) => el('button', {
+      class: 'chip', onclick: () => remove(v), 'aria-label': `Remove ${v}`,
+    }, `${v}  ✕`))));
+  }
+
+  // Typo guard for names not already in the list (e.g. from the AI)
+  for (const v of values) {
+    if (state.confirmedNew.has(norm(v))) continue;
+    const m = matchName(v, contactNames());
+    if (m.exact) continue;
+    if (m.close) {
+      wrap.append(el('div', { class: 'suggest' },
+        el('p', {}, `“${v}” is new. Did you mean `, el('b', {}, m.close), '?'),
+        el('div', { class: 'row' },
+          el('button', { class: 'btn primary', onclick: () => replace(v, m.close) }, `Use ${m.close}`),
+          el('button', { class: 'btn secondary', onclick: () => { state.confirmedNew.add(norm(v)); rerender(); } }, 'No, keep new'))));
+    }
+  }
+
+  const search = el('input', { type: 'search', class: 'search', placeholder: 'Search names', autocomplete: 'off', autocapitalize: 'words' });
+  const list = el('div', { class: 'opts' });
+  const newForm = el('div', { hidden: true });
+  let showAll = false;
+
+  const openNew = () => {
+    newForm.hidden = false;
+    newForm.replaceChildren();
+    const input = el('input', { type: 'text', placeholder: 'New name', autocapitalize: 'words', value: search.value });
+    const add = () => {
+      const name = cleanName(input.value);
+      if (!name) return;
+      const m = matchName(name, contactNames());
+      if (m.exact) return choose(m.exact);
+      if (m.close) {
+        newForm.querySelector('.suggest')?.remove();
+        newForm.append(el('div', { class: 'suggest' },
+          el('p', {}, 'Did you mean ', el('b', {}, m.close), '?'),
+          el('div', { class: 'row' },
+            el('button', { class: 'btn primary', onclick: () => choose(m.close) }, `Use ${m.close}`),
+            el('button', { class: 'btn secondary', onclick: () => { addLocalContact(name); state.confirmedNew.add(norm(name)); choose(name); } }, `No, add “${name}”`))));
+        return;
+      }
+      addLocalContact(name);
+      state.confirmedNew.add(norm(name));
+      choose(name);
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+    newForm.append(el('div', { class: 'inline' }, input, el('button', { class: 'btn primary', onclick: add }, 'Add')));
+    input.focus();
+  };
+
+  const renderList = () => {
+    const q = norm(search.value);
+    const all = contactNames().filter((n) => !values.includes(n));
+    const hits = q ? all.filter((n) => norm(n).includes(q)) : all;
+    const shown = q || showAll ? hits : hits.slice(0, 12);
+    list.replaceChildren(...[
+      opt('+ New', false, openNew, 'new wide'),
+      ...shown.map((n) => opt(n, false, () => choose(n))),
+      !q && !showAll && hits.length > shown.length
+        ? opt(`Show all (${hits.length})`, false, () => { showAll = true; renderList(); }, 'wide') : null,
+      q && !hits.length ? el('p', { class: 'muted small wide' }, 'No match. Tap “+ New” to add it.') : null,
+    ].filter(Boolean));
+  };
+  search.addEventListener('input', renderList);
+  renderList();
+
+  if (!multi && values.length) {
+    // Collapse the picker behind a "Change" button once a single value is chosen.
+    const body = el('div', { hidden: true }, search, list, newForm);
+    wrap.append(el('button', { class: 'btn ghost', onclick: (e) => { body.hidden = false; e.target.remove(); search.focus(); } }, 'Change'), body);
+  } else {
+    wrap.append(search, list, newForm);
+  }
+  return wrap;
+}
+
+function addLocalContact(name) {
+  if (!state.config) return;
+  if (state.config.contacts.some((c) => norm(c.name) === norm(name))) return;
+  state.config.contacts.unshift({ name, lastUsed: new Date().toISOString(), useCount: 0 });
+}
+
+/** After a save, move used names to the top locally (server does the same). */
+function bumpContacts(rec) {
+  if (!state.config) return;
+  const used = [rec.payee, rec.payer, ...(rec.other_people || [])].filter(Boolean);
+  const now = new Date().toISOString();
+  for (const name of used) {
+    let c = state.config.contacts.find((x) => norm(x.name) === norm(name));
+    if (!c) { c = { name, useCount: 0 }; state.config.contacts.push(c); }
+    c.lastUsed = now; c.useCount = (c.useCount || 0) + 1;
+  }
+  state.config.contacts.sort((a, b) => (b.lastUsed || '').localeCompare(a.lastUsed || ''));
+  saveConfig(state.config);
+}
+
+/* ═════════════ Save ═════════════ */
+$('btn-save').addEventListener('click', () => saveRecord());
+
+async function saveRecord() {
+  const m = missingRequired();
+  if (m.length) {
+    m.forEach((k) => state.open.add(k));
+    rerender();
+    toast(`Still needed: ${m.map((k) => LABEL[k]).join(', ')}`);
+    return scrollToCard(m[0]);
+  }
+  const f = state.fields;
+  const rec = {
+    clientId: state.clientId, date: f.date, time: f.time, type: f.type, amount: f.amount,
+    property: f.property, unit: f.unit === null || f.unit === undefined ? 'None' : f.unit,
+    payee: f.payee || '', payer: f.payer || '', reason: f.reason || '', account: f.account || '',
+    other_people: f.other_people, raw_note: state.note || '',
+    imageBase64: state.image ? state.image.b64 : null, imageMime: state.image ? state.image.mime : null,
+  };
+  const btn = $('btn-save');
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const r = await api('POST', { action: 'save', record: rec });
+    await finishDraft(); bumpContacts(rec);
+    showDone(r);
+  } catch (e) {
+    if (e instanceof NetError) {
+      await idb.put('queue', { id: rec.clientId, record: rec, createdAt: Date.now() });
+      await finishDraft(); bumpContacts(rec);
+      showDone({ queued: true });
+    } else {
+      toast(e.message, 6000);
+    }
+  } finally {
+    btn.disabled = false; btn.textContent = 'Save to Log';
+  }
+}
+
+async function finishDraft() {
+  if (state.draftId) await idb.del('drafts', state.draftId);
+}
+
+let doneTimer;
+function showDone(r) {
+  $('done-title').textContent = r.queued ? 'Saved on this phone' : 'Saved to Log';
+  $('done-text').textContent = r.queued
+    ? "No connection right now. It will send automatically when you're back online."
+    : r.duplicate ? 'This entry was already in the Log.' : `Row ${r.row} in the Log.`;
+  const link = $('done-link');
+  link.hidden = !r.receiptUrl;
+  if (r.receiptUrl) link.href = r.receiptUrl;
+  resetFlow();
+  show('done');
+  clearTimeout(doneTimer);
+  doneTimer = setTimeout(() => { if (state.screen === 'done') show('home'); }, 4000);
+}
+$('btn-another').addEventListener('click', () => show('home'));
+$('done-link').addEventListener('click', () => clearTimeout(doneTimer));
+
+function resetFlow() {
+  state.image = null; state.note = ''; state.draftId = null; state.fields = null; state.clientId = null;
+  $('note').value = '';
+}
+
+/* ═════════════ Offline queue ═════════════ */
+async function syncQueue(manual) {
+  if (state.syncing || !state.settings) return;
+  const items = await idb.all('queue');
+  if (!items.length) { if (manual) toast('Nothing to send'); return; }
+  state.syncing = true;
+  let sent = 0, failed = 0, offline = false, lastErr = '';
+  for (const it of items.sort((a, b) => a.createdAt - b.createdAt)) {
+    try {
+      await api('POST', { action: 'save', record: it.record });
+      await idb.del('queue', it.id);
+      sent++;
+    } catch (e) {
+      if (e instanceof NetError) { offline = true; break; }
+      failed++; lastErr = e.message;
+      await idb.put('queue', { ...it, error: e.message });
+    }
+  }
+  state.syncing = false;
+  updateCounts();
+  if (sent) toast(`Sent ${sent} saved ${sent === 1 ? 'entry' : 'entries'}`);
+  else if (failed) toast(`Could not send: ${lastErr}`, 6000);
+  else if (offline && manual) toast('Still offline');
+}
+
+window.addEventListener('online', () => { renderHome(); syncQueue(); });
+window.addEventListener('offline', () => { if (state.screen === 'home') renderHome(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncQueue(); });
+
+/* ═════════════ Drafts ═════════════ */
+async function openDrafts() {
+  show('drafts');
+  const drafts = (await idb.all('drafts')).sort((a, b) => b.createdAt - a.createdAt);
+  const list = $('draft-list');
+  if (!drafts.length) { list.replaceChildren(el('p', { class: 'muted' }, 'No drafts.')); return; }
+  list.replaceChildren(...drafts.map((d) => el('div', { class: 'draft' },
+    d.image ? el('img', { src: d.image.dataUrl, alt: '' }) : el('div', { class: 'noimg' }, '✏️'),
+    el('div', { class: 'info' },
+      el('p', { class: 'strong' }, d.note || '(no details)'),
+      el('p', { class: 'muted small' }, new Date(d.createdAt).toLocaleString())),
+    el('button', { class: 'btn primary', onclick: () => startContext(d.image, d.note, d.id) }, 'Open'),
+    el('button', {
+      class: 'btn ghost', 'aria-label': 'Delete draft',
+      onclick: async () => { if (confirm('Delete this draft?')) { await idb.del('drafts', d.id); openDrafts(); updateCounts(); } },
+    }, '🗑'))));
+}
+
+/* ═════════════ Boot ═════════════ */
+function boot() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  const m = location.hash.match(/^#join=(.+)$/);
+  if (m) {
+    history.replaceState(null, '', location.pathname + location.search);
+    let s = null;
+    try { s = decodeCode(m[1]); } catch { toast('This invite link is not valid', 5000); }
+    if (s) {
+      if (isIOS && !isStandalone()) return showInvite(s, m[1]);
+      return connect(s);
+    }
+  }
+  if (!state.settings) return openSettings();
+  show('home');
+  refreshConfig(true);
+  syncQueue();
+}
+
+boot();
