@@ -69,6 +69,8 @@ This creates a Drive folder named **RealEstate_Receipts** for receipt images.
   - `Nickname`: the short name people tap in the app and that the Log records, e.g. "Oak Plaza".
   - `Property`: the full name or address, e.g. "1450 Oak St, Springfield". It helps Claude match receipts that show the address.
   - `Units`: the **total number of units** (use 1 for a single-family home).
+  - `Type`: **Rental** (rental categories) or **Business** (Schedule C categories). You can type your own Type, e.g. "Flip". A property shows the categories tagged with its Type on the Categories tab, or all categories if none are tagged yet.
+  - `Property_Type`: the kind of rental, e.g. Single Family Residence or Multi-Family Residence. Pick one or type your own.
 - **Properties** also gets an **Overhead** row automatically (Type = Business) for business costs that aren't tied to a property. Its entries use Volant's Schedule C categories; rental properties use Volant's rental (Schedule E) categories plus CapEx. You can add more Business rows (e.g. one per company).
 - **Accounts** tab: one row per bank account or card, with its **last 4 digits** (e.g. `SW Business` | `7373`). Claude uses the last 4 on a receipt to pick the account.
 - **Categories** tab: **pre-filled**. Each category is `<Volant category>: <detail>`, e.g. `Repairs: Plumbing Repairs`. The part before the colon is the General Account name in Volant's workbooks. You can add, rename or remove rows; keep that pattern so the Volant tabs keep working.
@@ -94,6 +96,11 @@ Repeat for each person. Their name is recorded automatically in the Log's `Logge
 > Why the extra copy/paste step? iPhone keeps Safari and Home Screen apps separate, so the app can't carry over the invite by itself.
 
 ---
+
+## Adding new values
+
+- **In the Sheet:** every dropdown also accepts a value you type yourself. Sheets shows a small warning triangle; that's expected.
+- **In the app:** Property, Unit, Category, Account, Payee and Payer each have **+ New** (Unit has **Other…**). Anything added this way is written to the Sheet when the entry is saved, including entries saved offline. Before adding, the app checks for a similar existing name to avoid duplicates.
 
 ## Sending numbers to Volant
 

@@ -29,7 +29,7 @@ const TABS = {
   Log: ['Timestamp', 'Date', 'Time', 'Type', 'Amount', 'Property', 'Unit', 'Payee', 'Payer',
         'Category', 'Volant_Category', 'Details', 'Other_People', 'Account', 'Receipt_URL',
         'Raw_Note', 'Logged_By', 'Client_ID'],
-  Properties: ['Nickname', 'Property', 'Units', 'Type'],
+  Properties: ['Nickname', 'Property', 'Units', 'Type', 'Property_Type'],
   Categories: ['Category', 'Type', 'Schedule'],
   Accounts: ['Account', 'Last_4'],
   Contacts: ['Name', 'Last_Used', 'Use_Count'],
@@ -37,6 +37,30 @@ const TABS = {
 };
 
 const OVERHEAD_NAME = 'Overhead';
+const PROPERTY_TYPES = ['Single Family Residence', 'Multi-Family Residence', 'Condo / Townhouse',
+  'Vacation/Short-Term Rental', 'Commercial', 'Land', 'Royalties', 'Other'];
+
+/** Rental/Business keep their canonical spelling; any other value is a user-defined Type. */
+function canonType_(v, fallback) {
+  const s = cleanName_(v);
+  if (!s) return fallback;
+  if (/^rental$/i.test(s)) return 'Rental';
+  if (/^business$/i.test(s)) return 'Business';
+  if (/^income$/i.test(s)) return 'Income';
+  if (/^expense$/i.test(s)) return 'Expense';
+  return s;
+}
+
+/** Categories for a property's Type; if none are tagged with that Type, all categories. */
+function categoriesFor_(cfg, kind) {
+  const own = cfg.categories.filter(c => c.schedule === kind);
+  return own.length ? own : cfg.categories;
+}
+
+/** A category matches a transaction type if it is tagged with it, or tagged with something custom. */
+function typeMatches_(catType, txType) {
+  return !txType || catType === txType || (catType !== 'Income' && catType !== 'Expense');
+}
 
 /**
  * Default categories: "<Volant general category>: <detail>".
@@ -329,7 +353,8 @@ function getConfig_() {
       name: String(isRealValue_(r[0]) ? r[0] : r[1]).trim(),
       address: isRealValue_(r[1]) ? String(r[1]).trim() : '',
       totalUnits: Math.max(0, parseInt(r[2], 10) || 0),
-      kind: /^business/i.test(String(r[3] || '').trim()) ? 'Business' : 'Rental',
+      kind: canonType_(r[3], 'Rental'),
+      propertyType: cleanName_(r[4]),
     }));
 
   const seenCat = {};
@@ -337,8 +362,8 @@ function getConfig_() {
     .filter(r => isRealValue_(r[0]))
     .map(r => ({
       name: String(r[0]).trim(),
-      type: /^income/i.test(String(r[1]).trim()) ? 'Income' : 'Expense',
-      schedule: /^business/i.test(String(r[2]).trim()) ? 'Business' : 'Rental',
+      type: canonType_(r[1], 'Expense'),
+      schedule: canonType_(r[2], 'Rental'),
     }))
     .filter(c => { const k = norm_(c.name) + '|' + c.schedule; return seenCat[k] ? false : (seenCat[k] = true); });
 
@@ -415,8 +440,8 @@ function parse_(body) {
         .join('; ') || '(none)'),
     'Property schedules: ' + (cfg.properties.map(p => '"' + p.name + '" = ' + p.kind).join('; ') || '(none)'),
     'Known accounts (name: last 4): ' + (cfg.accounts.map(a => a.name + (a.last4 ? ': ' + a.last4 : '')).join('; ') || '(none)'),
-    'Known Rental categories: ' + categoryList_(cfg, 'Rental'),
-    'Known Business categories: ' + categoryList_(cfg, 'Business'),
+    'Known categories by property Type (use the list for the property\'s Type; if a Type has no list, any category): ' +
+      categoryList_(cfg),
     'Known contacts: ' + (cfg.contacts.slice(0, 300).map(c => c.name).join('; ') || '(none)'),
   ].join('\n');
 
@@ -489,9 +514,8 @@ function cleanParsed_(p, cfg, today, now) {
   out.payer = snap(p.payer, names);
   out.category = null;
   if (p.category) {
-    const sched = prop ? prop.kind : null;
-    const c = cfg.categories.find(x => norm_(x.name) === norm_(p.category) &&
-      (!sched || x.schedule === sched) && (!out.type || x.type === out.type));
+    const pool = prop ? categoriesFor_(cfg, prop.kind) : cfg.categories;
+    const c = pool.find(x => norm_(x.name) === norm_(p.category) && typeMatches_(x.type, out.type));
     out.category = c ? c.name : null;
   }
   out.details = p.details ? cleanName_(p.details).slice(0, 120) : null;
@@ -502,9 +526,12 @@ function cleanParsed_(p, cfg, today, now) {
   return out;
 }
 
-function categoryList_(cfg, schedule) {
-  const list = cfg.categories.filter(c => c.schedule === schedule);
-  return list.length ? list.map(c => c.name + ' [' + c.type + ']').join('; ') : '(none)';
+function categoryList_(cfg) {
+  const kinds = [];
+  cfg.categories.forEach(c => { if (kinds.indexOf(c.schedule) < 0) kinds.push(c.schedule); });
+  if (!kinds.length) return '(none)';
+  return kinds.map(k => k + ': ' + cfg.categories.filter(c => c.schedule === k)
+    .map(c => c.name + ' [' + c.type + ']').join('; ')).join(' || ');
 }
 
 /** Find an account by name, or by its last 4 digits. */
@@ -542,6 +569,9 @@ function save_(r, user) {
       if (found) return { ok: true, duplicate: true, row: found.getRow() };
     }
 
+    // Items added from the app ("+ New") are written to the Sheet first
+    addNewItems_(r.new || {});
+
     // Validate
     const cfg = getConfig_();
     if (r.type !== 'Expense' && r.type !== 'Income') throw new Error('Type must be Expense or Income');
@@ -553,8 +583,9 @@ function save_(r, user) {
     if (!prop) throw new Error('Unknown property: ' + r.property);
     let unit = r.unit === undefined || r.unit === null || r.unit === '' ? 'None' : r.unit;
     if (unit !== 'None') {
-      unit = parseInt(unit, 10);
-      if (!(unit >= 1 && unit <= prop.totalUnits)) throw new Error('Unit must be 1–' + prop.totalUnits + ' or None');
+      // Unit numbers 1..N are stored as numbers; anything else ("Garage", "Unit 11") is a user-defined unit.
+      unit = /^\d+$/.test(String(unit).trim()) ? parseInt(unit, 10) : cleanName_(unit).slice(0, 40);
+      if (unit === '' ) unit = 'None';
     }
 
     // Contacts: snap to existing spelling, add new ones
@@ -566,9 +597,9 @@ function save_(r, user) {
     if (r.type === 'Income' && !payer) throw new Error('Payer is required for Income');
     const others = (r.other_people || []).map(canon).filter(Boolean);
 
-    const cat = cfg.categories.find(c => norm_(c.name) === norm_(r.category) && c.schedule === prop.kind);
-    if (!cat) throw new Error('Choose a category from the ' + prop.kind + ' list');
-    if (cat.type !== r.type) throw new Error('"' + cat.name + '" is an ' + cat.type + ' category');
+    const cat = categoriesFor_(cfg, prop.kind).find(c => norm_(c.name) === norm_(r.category));
+    if (!cat) throw new Error('Choose a category from the ' + prop.kind + ' list, or add one with "+ New"');
+    if (!typeMatches_(cat.type, r.type)) throw new Error('"' + cat.name + '" is an ' + cat.type + ' category');
     const account = r.account ? findAccount_(cfg, r.account) : '';
     if (r.account && !account) throw new Error('Unknown account: ' + r.account);
 
@@ -595,6 +626,30 @@ function save_(r, user) {
     return { ok: true, row: rowNum, receiptUrl: receiptUrl };
   } finally {
     lock.releaseLock();
+  }
+}
+
+/** Append a property / category / account created in the app, unless it already exists. Caller holds the lock. */
+function addNewItems_(n) {
+  const exists = (sh, col, value) => dataRows_(sh).some(r => norm_(r[col]) === norm_(value));
+  if (n.property && cleanName_(n.property.name)) {
+    const p = n.property, sh = sheet_('Properties');
+    if (!exists(sh, 0, p.name)) {
+      sh.appendRow([cleanName_(p.name), cleanName_(p.address), Math.max(0, parseInt(p.units, 10) || 0),
+        canonType_(p.type, 'Rental'), cleanName_(p.propertyType)]);
+    }
+  }
+  if (n.category && cleanName_(n.category.name)) {
+    const c = n.category, sh = sheet_('Categories');
+    const dup = dataRows_(sh).some(r => norm_(r[0]) === norm_(c.name) && canonType_(r[2], 'Rental') === canonType_(c.schedule, 'Rental'));
+    if (!dup) sh.appendRow([cleanName_(c.name), canonType_(c.type, 'Expense'), canonType_(c.schedule, 'Rental')]);
+  }
+  if (n.account && cleanName_(n.account.name)) {
+    const a = n.account, sh = sheet_('Accounts');
+    if (!exists(sh, 0, a.name)) {
+      sh.appendRow([cleanName_(a.name), String(a.last4 || '').replace(/\D/g, '').slice(-4)]);
+      sh.getRange(sh.getLastRow(), 2).setNumberFormat('@').setValue(String(a.last4 || '').replace(/\D/g, '').slice(-4));
+    }
   }
 }
 
@@ -692,7 +747,8 @@ function migrateLog_(sh) {
 }
 
 function setDropdown_(range, values) {
-  range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(values, true).setAllowInvalid(false).build());
+  // setAllowInvalid(true) = 'show a warning' instead of rejecting, so people can type their own values.
+  range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(values, true).setAllowInvalid(true).build());
 }
 
 /**
@@ -746,7 +802,8 @@ function setPropertyNotes_(sh) {
   sh.getRange(1, 1).setNote('Short name people tap in the app and that the Log records, e.g. "Oak Plaza". Rows starting with "e.g." are ignored.');
   sh.getRange(1, 2).setNote('Full name or address, e.g. "1450 Oak St, Springfield". Helps match receipts that show the address.');
   sh.getRange(1, 3).setNote('Total number of units (whole number). Use 1 (or blank) for a single-unit property, 0 for Overhead.');
-  sh.getRange(1, 4).setNote('Rental (Schedule E categories) or Business (Schedule C categories, e.g. Overhead).');
+  sh.getRange(1, 4).setNote('Rental (Schedule E categories) or Business (Schedule C, e.g. Overhead). You can type your own; tag categories with the same Type on the Categories tab.');
+  sh.getRange(1, 5).setNote('Kind of property, e.g. Single Family Residence. Pick from the list or type your own.');
 }
 
 
@@ -766,16 +823,17 @@ function ensureStructure_() {
     sh.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#e8eaed');
     sh.setFrozenRows(1);
     if (isNew && name === 'Properties') {
-      sh.getRange(2, 1, 1, 4).setValues([[EXAMPLE_PREFIX + ' Main St', EXAMPLE_PREFIX + ' 123 Main St, Springfield', 4, 'Rental']])
+      sh.getRange(2, 1, 1, 5).setValues([[EXAMPLE_PREFIX + ' Main St', EXAMPLE_PREFIX + ' 123 Main St, Springfield', 4, 'Rental', 'Multi-Family Residence']])
         .setFontColor('#9aa0a6').setFontStyle('italic');
     }
     if (name === 'Properties') {
       setPropertyNotes_(sh);
       const rows = dataRows_(sh);
       if (!rows.some(r => /^business/i.test(String(r[3] || '')))) {
-        sh.appendRow([OVERHEAD_NAME, 'Business overhead (Schedule C)', 0, 'Business']);
+        sh.appendRow([OVERHEAD_NAME, 'Business overhead (Schedule C)', 0, 'Business', '']);
       }
       setDropdown_(sh.getRange(2, 4, sh.getMaxRows() - 1, 1), ['Rental', 'Business']);
+      setDropdown_(sh.getRange(2, 5, sh.getMaxRows() - 1, 1), PROPERTY_TYPES);
     }
     if (name === 'Categories') {
       if (!dataRows_(sh).some(r => String(r[0]).trim())) {

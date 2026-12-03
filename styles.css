@@ -212,3 +212,7 @@ details.manual summary { cursor: pointer; color: var(--primary); font-weight: 60
 }
 .cat-group { margin-top: 10px; }
 .cat-head { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin: 0 0 6px; }
+.new-form { margin-top: 10px; padding: 12px; border: 1.5px dashed var(--primary); border-radius: 12px; }
+.new-form select, .new-form input { display: block; width: 100%; margin-top: 6px; min-height: var(--tap); padding: 10px 12px;
+  border-radius: 12px; border: 1.5px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-weight: 400; }
+.new-form .field { margin: 8px 0; }

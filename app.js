@@ -132,6 +132,7 @@ const state = {
   open: new Set(),
   missingAtStart: new Set(),
   confirmedNew: new Set(),
+  newItems: {},   // property / category / account created with "+ New", sent with the save
   screen: null,
   inviteCode: null,
   syncing: false,
@@ -451,6 +452,7 @@ function startReview(fields) {
   state.fields = f;
   state.clientId = uuid();
   state.confirmedNew = new Set();
+  state.newItems = {};
   state.open = new Set();
   for (const k of ORDER) {
     if (k === 'other_people') continue; // optional; reachable from the summary
@@ -587,8 +589,7 @@ function buildCard(k) {
 
     case 'property': {
       const props = cfg().properties;
-      if (!props.length) return cardShell(k, el('p', { class: 'muted' }, 'No properties yet. Add them in the Sheet’s Properties tab, then Settings → Refresh lists.'));
-      return cardShell(k, el('div', { class: 'opts' }, props.map((p) => opt(p.name, f.property === p.name, () => {
+      const pick = (p) => {
         if (f.property !== p.name) {
           f.property = p.name;
           f.unit = p.totalUnits <= 1 ? 'None' : null;
@@ -596,14 +597,45 @@ function buildCard(k) {
           if (f.category && !categoryAllowed(f.category)) { f.category = null; state.open.add('category'); }
         }
         rerender();
-      }))));
+      };
+      const form = newForm([
+        { key: 'name', label: 'Nickname', placeholder: 'e.g. Oak Plaza', required: true },
+        { key: 'address', label: 'Full name or address (optional)', placeholder: 'e.g. 1450 Oak St, Springfield' },
+        { key: 'units', label: 'Number of units', type: 'number', value: '1' },
+        { key: 'type', label: 'Type', choices: typeChoices(props.map((p) => p.kind)), value: 'Rental' },
+        { key: 'propertyType', label: 'Property type', choices: PROPERTY_TYPES },
+      ], (v) => {
+        const m = matchName(v.name, props.map((p) => p.name));
+        if (m.exact) return pick(findProp(m.exact));
+        if (m.close && confirm(`“${m.close}” already exists. Use it instead?`)) return pick(findProp(m.close));
+        const p = { name: cleanName(v.name), address: cleanName(v.address), totalUnits: Math.max(0, parseInt(v.units, 10) || 0),
+          kind: cleanName(v.type) || 'Rental', propertyType: cleanName(v.propertyType) };
+        state.config.properties.push(p);
+        state.newItems.property = { name: p.name, address: p.address, units: p.totalUnits, type: p.kind, propertyType: p.propertyType };
+        pick(p);
+      });
+      return cardShell(k, el('div', {},
+        el('div', { class: 'opts' }, opt('+ New', false, () => form.open(), 'new wide'),
+          props.map((p) => opt(p.name, f.property === p.name, () => pick(p)))),
+        form.el));
     }
 
     case 'unit': {
       const p = f.property && findProp(f.property);
       if (!p) return cardShell(k, el('p', { class: 'muted' }, 'Choose a property first.'));
       const noneBtn = opt('None (whole property)', f.unit === 'None', () => { f.unit = 'None'; rerender(); }, 'wide');
-      if (p.totalUnits <= 1) return cardShell(k, el('div', { class: 'opts' }, noneBtn));
+      const isCustomUnit = f.unit !== null && f.unit !== 'None' && !(Number.isInteger(f.unit) && f.unit >= 1 && f.unit <= p.totalUnits);
+      const otherForm = newForm([{ key: 'unit', label: 'Unit', placeholder: 'e.g. 11, Garage, Storage B', required: true }], (v) => {
+        const t = cleanName(v.unit);
+        f.unit = /^\d+$/.test(t) ? parseInt(t, 10) : t;
+        rerender();
+      }, 'Set');
+      const extra = el('div', {},
+        el('div', { class: 'opts', style: 'margin-top:8px' },
+          isCustomUnit ? opt(String(f.unit), true, () => {}) : null,
+          opt('Other…', false, () => otherForm.open(), 'new')),
+        otherForm.el);
+      if (p.totalUnits <= 1) return cardShell(k, el('div', {}, el('div', { class: 'opts' }, noneBtn), extra));
       if (p.totalUnits > 30) {
         return cardShell(k, el('div', {},
           el('div', { class: 'opts' }, noneBtn),
@@ -614,16 +646,16 @@ function buildCard(k) {
               onchange: (e) => {
                 const v = parseInt(e.target.value, 10);
                 f.unit = v >= 1 && v <= p.totalUnits ? v : null;
-                if (f.unit === null) toast(`Unit must be 1–${p.totalUnits}`);
+                if (f.unit === null) toast(`Unit must be 1–${p.totalUnits}, or tap Other…`);
                 rerender();
               },
-            }))));
+            })), extra));
       }
       const nums = Array.from({ length: p.totalUnits }, (_, i) => i + 1);
       return cardShell(k, el('div', {},
         el('div', { class: 'opts' }, noneBtn),
         el('div', { class: 'opts units', style: 'margin-top:8px' },
-          nums.map((n) => opt(String(n), f.unit === n, () => { f.unit = n; rerender(); })))));
+          nums.map((n) => opt(String(n), f.unit === n, () => { f.unit = n; rerender(); }))), extra));
     }
 
     case 'category':
@@ -631,10 +663,27 @@ function buildCard(k) {
 
     case 'account': {
       const accts = cfg().accounts;
-      if (!accts.length) return cardShell(k, el('p', { class: 'muted' }, 'No accounts yet. Add them in the Sheet’s Accounts tab.'));
-      return cardShell(k, el('div', { class: 'opts' },
-        accts.map((a) => opt(a.last4 ? `${a.name} ••${a.last4}` : a.name, f.account === a.name, () => { f.account = a.name; rerender(); })),
-        f.account ? opt('Clear', false, () => { f.account = null; rerender(); }) : null));
+      const form = newForm([
+        { key: 'name', label: 'Account name', placeholder: 'e.g. SW Business', required: true },
+        { key: 'last4', label: 'Last 4 digits (optional)', placeholder: '7373', type: 'tel', maxlength: 4 },
+      ], (v) => {
+        const last4 = String(v.last4 || '').replace(/\D/g, '').slice(-4);
+        const m = matchName(v.name, accts.map((a) => a.name));
+        if (m.exact) { f.account = m.exact; return rerender(); }
+        if (m.close && confirm(`“${m.close}” already exists. Use it instead?`)) { f.account = m.close; return rerender(); }
+        const sameDigits = last4 && accts.find((a) => a.last4 === last4);
+        if (sameDigits && confirm(`“${sameDigits.name}” already ends in ${last4}. Use it instead?`)) { f.account = sameDigits.name; return rerender(); }
+        const a = { name: cleanName(v.name), last4 };
+        state.config.accounts.push(a);
+        state.newItems.account = a;
+        f.account = a.name;
+        rerender();
+      });
+      return cardShell(k, el('div', {},
+        el('div', { class: 'opts' }, opt('+ New', false, () => form.open(), 'new wide'),
+          accts.map((a) => opt(a.last4 ? `${a.name} ••${a.last4}` : a.name, f.account === a.name, () => { f.account = a.name; rerender(); })),
+          f.account ? opt('Clear', false, () => { f.account = null; rerender(); }) : null),
+        form.el));
     }
 
     case 'details':
@@ -660,20 +709,84 @@ function currentSchedule() {
   return p ? (p.kind || 'Rental') : null;
 }
 
-function categoryAllowed(name) {
+/** Categories for the current property's Type (all categories if none are tagged with it) and transaction type. */
+function categoryPool() {
   const f = state.fields;
   const sched = currentSchedule();
-  return cfg().categories.some((c) => c.name === name && (!sched || c.schedule === sched) && (!f.type || c.type === f.type));
+  const cats = cfg().categories;
+  const own = sched ? cats.filter((c) => c.schedule === sched) : cats;
+  const pool = own.length ? own : cats;
+  return pool.filter((c) => !f.type || c.type === f.type || (c.type !== 'Income' && c.type !== 'Expense'));
 }
 
-/** Searchable category picker grouped by Volant category; only valid choices, no free text. */
+function categoryAllowed(name) {
+  return categoryPool().some((c) => c.name === name);
+}
+
+/** Reusable inline "+ New" form. fields: [{key,label,placeholder,required,type,choices,value}] */
+function newForm(fields, onAdd, buttonLabel = 'Add') {
+  const box = el('div', { class: 'new-form', hidden: true });
+  const inputs = {};
+  for (const fd of fields) {
+    let input;
+    if (fd.choices) {
+      // a list to pick from, plus "Other…" for a user-defined value
+      input = el('select', {}, ...fd.choices.map((c) => el('option', { value: c, selected: c === fd.value }, c)),
+        el('option', { value: '__other' }, 'Other…'));
+      const custom = el('input', { type: 'text', placeholder: `Type a ${fd.label.toLowerCase()}`, hidden: true });
+      input.addEventListener('change', () => { custom.hidden = input.value !== '__other'; if (!custom.hidden) custom.focus(); });
+      inputs[fd.key] = () => (input.value === '__other' ? custom.value : input.value);
+      box.append(el('label', { class: 'field' }, fd.label, input, custom));
+    } else {
+      input = el('input', { type: fd.type || 'text', placeholder: fd.placeholder || '', value: fd.value || '',
+        inputmode: fd.type === 'number' || fd.type === 'tel' ? 'numeric' : null, maxlength: fd.maxlength || null, autocapitalize: 'words' });
+      inputs[fd.key] = () => input.value;
+      box.append(el('label', { class: 'field' }, fd.label, input));
+    }
+  }
+  const submit = () => {
+    const v = {};
+    for (const fd of fields) v[fd.key] = String(inputs[fd.key]() || '').trim();
+    const missing = fields.find((fd) => fd.required && !v[fd.key]);
+    if (missing) return toast(`${missing.label} is required`);
+    onAdd(v);
+  };
+  box.append(el('div', { class: 'row' },
+    el('button', { class: 'btn secondary', onclick: () => { box.hidden = true; } }, 'Cancel'),
+    el('button', { class: 'btn primary', onclick: submit }, buttonLabel)));
+  return { el: box, open: () => { box.hidden = false; const first = box.querySelector('input,select'); if (first) first.focus(); } };
+}
+
+const PROPERTY_TYPES = ['Single Family Residence', 'Multi-Family Residence', 'Condo / Townhouse',
+  'Vacation/Short-Term Rental', 'Commercial', 'Land', 'Royalties', 'Other'];
+function typeChoices(existing) {
+  const out = ['Rental', 'Business'];
+  for (const t of existing) if (t && !out.includes(t)) out.push(t);
+  return out;
+}
+
+/** Searchable category picker grouped by Volant category, with "+ New". */
 function categoryPicker() {
   const f = state.fields;
   const sched = currentSchedule();
   if (!f.type) return el('p', { class: 'muted' }, 'Choose Expense or Income first.');
   if (!sched) return el('p', { class: 'muted' }, 'Choose a property first.');
-  const all = cfg().categories.filter((c) => c.schedule === sched && c.type === f.type);
-  if (!all.length) return el('p', { class: 'muted' }, 'No categories yet. Run Receipt Logger → Set up / Repair in the Sheet.');
+  const all = categoryPool();
+  const groups0 = [...new Set(all.filter((c) => c.name.includes(': ')).map((c) => volantOf(c.name)))];
+  const form = newForm([
+    { key: 'group', label: 'Volant category', choices: groups0.length ? groups0 : ['Other'] },
+    { key: 'detail', label: 'Detail', placeholder: 'e.g. Water Heater', required: true },
+  ], (v) => {
+    const name = v.group ? `${cleanName(v.group)}: ${cleanName(v.detail)}` : cleanName(v.detail);
+    const m = matchName(name, all.map((c) => c.name));
+    if (m.exact) { f.category = m.exact; return rerender(); }
+    if (m.close && confirm(`“${m.close}” already exists. Use it instead?`)) { f.category = m.close; return rerender(); }
+    const c = { name, type: f.type, schedule: sched };
+    state.config.categories.push(c);
+    state.newItems.category = c;
+    f.category = name;
+    rerender();
+  });
 
   const wrap = el('div');
   if (f.category) {
@@ -698,15 +811,16 @@ function categoryPicker() {
     list.replaceChildren(...(groups.length ? groups.map((g) => el('div', { class: 'cat-group' },
       el('div', { class: 'cat-head' }, g.name),
       el('div', { class: 'opts' }, g.items.map((c) => opt(detailOf(c.name), f.category === c.name, () => { f.category = c.name; rerender(); })))))
-      : [el('p', { class: 'muted small' }, 'No match.')]));
+      : [el('p', { class: 'muted small' }, 'No match. Tap “+ New category” to add it.')]));
   };
+  const newBtn = el('div', { class: 'opts', style: 'margin-bottom:8px' }, opt('+ New category', false, () => form.open(), 'new wide'));
   search.addEventListener('input', render);
   render();
   if (f.category) {
-    const body = el('div', { hidden: true }, search, list);
+    const body = el('div', { hidden: true }, newBtn, form.el, search, list);
     wrap.append(el('button', { class: 'btn ghost', onclick: (e) => { body.hidden = false; e.target.remove(); search.focus(); } }, 'Change'), body);
   } else {
-    wrap.append(search, list);
+    wrap.append(newBtn, form.el, search, list);
   }
   return wrap;
 }
@@ -849,6 +963,11 @@ async function saveRecord() {
     property: f.property, unit: f.unit === null || f.unit === undefined ? 'None' : f.unit,
     payee: f.payee || '', payer: f.payer || '', category: f.category || '', details: f.details || '', account: f.account || '',
     other_people: f.other_people, raw_note: state.note || '',
+    new: {
+      property: state.newItems.property && state.newItems.property.name === f.property ? state.newItems.property : null,
+      category: state.newItems.category && state.newItems.category.name === f.category ? state.newItems.category : null,
+      account: state.newItems.account && state.newItems.account.name === f.account ? state.newItems.account : null,
+    },
     imageBase64: state.image ? state.image.b64 : null, imageMime: state.image ? state.image.mime : null,
   };
   const btn = $('btn-save');
