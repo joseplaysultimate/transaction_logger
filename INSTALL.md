@@ -65,7 +65,10 @@ This creates a Drive folder named **RealEstate_Receipts** for receipt images.
 > **After any code change**, you must publish a new version: **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. The URL stays the same.
 
 ### 4. Fill in your lists
-- **Properties** tab: one row per property. `Units` is the **total number of units** (use 1 for a single-family home). Replace the grey "e.g." row.
+- **Properties** tab: one row per property. Replace the grey "e.g." row.
+  - `Nickname`: the short name people tap in the app and that the Log records, e.g. "Oak Plaza".
+  - `Property`: the full name or address, e.g. "1450 Oak St, Springfield". It helps Claude match receipts that show the address.
+  - `Units`: the **total number of units** (use 1 for a single-family home).
 - **Lists** tab: `Accounts` (bank accounts or cards) and `Reasons` (Repairs, Rent, Utilities, Meals…). The columns can have different lengths.
 - **Contacts** fills itself as you log payees and payers. You can pre-load names in the `Name` column.
 

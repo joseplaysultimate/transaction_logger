@@ -28,7 +28,7 @@ const EXAMPLE_PREFIX = 'e.g.';
 const TABS = {
   Log: ['Timestamp', 'Date', 'Time', 'Type', 'Amount', 'Property', 'Unit', 'Payee', 'Payer',
         'Reason', 'Other_People', 'Account', 'Receipt_URL', 'Raw_Note', 'Logged_By', 'Client_ID'],
-  Properties: ['Property', 'Units'],
+  Properties: ['Nickname', 'Property', 'Units'],
   Lists: ['Accounts', 'Reasons'],
   Contacts: ['Name', 'Last_Used', 'Use_Count'],
   Users: ['Name', 'Token', 'Active', 'Created'],
@@ -239,9 +239,14 @@ function auth_(token) {
 /* ───────────────────────────── Config ───────────────────────────── */
 
 function getConfig_() {
+  // name = Nickname (what people pick and what the Log records); address = full Property name.
   const props = dataRows_(sheet_('Properties'))
-    .filter(r => isRealValue_(r[0]))
-    .map(r => ({ name: String(r[0]).trim(), totalUnits: Math.max(0, parseInt(r[1], 10) || 0) }));
+    .filter(r => isRealValue_(r[0]) || isRealValue_(r[1]))
+    .map(r => ({
+      name: String(isRealValue_(r[0]) ? r[0] : r[1]).trim(),
+      address: isRealValue_(r[1]) ? String(r[1]).trim() : '',
+      totalUnits: Math.max(0, parseInt(r[2], 10) || 0),
+    }));
 
   const listSh = sheet_('Lists');
   const header = listSh.getRange(1, 1, 1, listSh.getLastColumn()).getValues()[0];
@@ -307,15 +312,17 @@ function parse_(body) {
     '- time: HH:MM 24-hour. If no time is given, use the current time.',
     '- type: "Expense" if money was paid out, "Income" if money was received. null if unclear.',
     '- amount: the total as a positive number (include tax and tip). null if unknown.',
-    '- property: must be EXACTLY one of the known properties below, or null.',
+    '- property: must be EXACTLY one of the known property nicknames below, or null.',
     '- unit: an integer unit number within that property\'s unit count; "None" if the note clearly applies to the whole property; null if unknown.',
     '- payee: who received the money. payer: who paid. Prefer the exact spelling from the known contacts when it is the same person or business.',
     '- reason / account: prefer EXACTLY one of the known values below; otherwise a short value, or null.',
     '- other_people: other people involved (e.g. "lunch with Bob"), using known contact spellings; null if none.',
     '- Use null for anything missing or uncertain. Do not guess.',
     '',
-    'Known properties (name: number of units): ' +
-      (cfg.properties.map(p => p.name + ': ' + p.totalUnits).join('; ') || '(none)'),
+    'Known properties as "nickname" (full name/address): number of units. A receipt usually shows the address; ' +
+      'a note usually uses the nickname. Always answer with the NICKNAME: ' +
+      (cfg.properties.map(p => '"' + p.name + '"' + (p.address ? ' (' + p.address + ')' : '') + ': ' + p.totalUnits)
+        .join('; ') || '(none)'),
     'Known accounts: ' + (cfg.accounts.join('; ') || '(none)'),
     'Known reasons: ' + (cfg.reasons.join('; ') || '(none)'),
     'Known contacts: ' + (cfg.contacts.slice(0, 300).map(c => c.name).join('; ') || '(none)'),
@@ -373,7 +380,7 @@ function cleanParsed_(p, cfg, today, now) {
   out.type = p.type === 'Expense' || p.type === 'Income' ? p.type : null;
   out.amount = typeof p.amount === 'number' && p.amount > 0 ? Math.round(p.amount * 100) / 100 : null;
 
-  const prop = p.property ? cfg.properties.find(x => norm_(x.name) === norm_(p.property)) : null;
+  const prop = p.property ? findProperty_(cfg, p.property) : null;
   out.property = prop ? prop.name : null;
   out.unit = null;
   if (prop) {
@@ -394,6 +401,14 @@ function cleanParsed_(p, cfg, today, now) {
     ? p.other_people.map(n => snap(n, names)).filter(Boolean) : null;
   if (out.other_people && !out.other_people.length) out.other_people = null;
   return out;
+}
+
+/** Find a property by nickname, or by its full name/address. */
+function findProperty_(cfg, value) {
+  const v = norm_(value);
+  if (!v) return null;
+  return cfg.properties.find(x => norm_(x.name) === v) ||
+         cfg.properties.find(x => x.address && norm_(x.address) === v) || null;
 }
 
 /* ───────────────────────────── Save ───────────────────────────── */
@@ -420,7 +435,7 @@ function save_(r, user) {
     if (!(amount > 0)) throw new Error('Amount must be a positive number');
     const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(r.date || '');
     if (!dm) throw new Error('Date is required');
-    const prop = cfg.properties.find(p => norm_(p.name) === norm_(r.property));
+    const prop = findProperty_(cfg, r.property);
     if (!prop) throw new Error('Unknown property: ' + r.property);
     let unit = r.unit === undefined || r.unit === null || r.unit === '' ? 'None' : r.unit;
     if (unit !== 'None') {
@@ -519,6 +534,34 @@ function checkCopy_() {
 
 /* ───────────────────────────── Sheet helpers ───────────────────────────── */
 
+/** Older versions had [Property, Units]; insert a Nickname column in front. */
+function migrateProperties_(sh) {
+  const h = sh.getRange(1, 1, 1, 3).getValues()[0];
+  if (String(h[0]).trim() !== 'Property' || String(h[1]).trim() !== 'Units') return;
+  sh.insertColumnBefore(1);
+  sh.getRange(1, 1, 1, 3).setValues([['Nickname', 'Property', 'Units']]);
+  const n = sh.getLastRow() - 1;
+  if (n > 0) {
+    const rows = sh.getRange(2, 1, n, 2).getValues();
+    rows.forEach((r, i) => {   // default each nickname to the existing name
+      if (String(r[1]).toLowerCase().indexOf(EXAMPLE_PREFIX) === 0) {
+        sh.getRange(i + 2, 1).setValue(EXAMPLE_PREFIX + ' Main St').setFontColor('#9aa0a6').setFontStyle('italic');
+        sh.getRange(i + 2, 2).setValue(EXAMPLE_PREFIX + ' 123 Main St, Springfield');
+      } else if (String(r[1]).trim()) {
+        sh.getRange(i + 2, 1).setValue(r[1]);
+      }
+    });
+  }
+  setPropertyNotes_(sh);
+}
+
+function setPropertyNotes_(sh) {
+  sh.getRange(1, 1).setNote('Short name people tap in the app and that the Log records, e.g. "Oak Plaza". Rows starting with "e.g." are ignored.');
+  sh.getRange(1, 2).setNote('Full name or address, e.g. "1450 Oak St, Springfield". Helps match receipts that show the address.');
+  sh.getRange(1, 3).setNote('Total number of units (whole number). Use 1 (or blank) for a single-unit property.');
+}
+
+
 function ensureStructure_() {
   const ss = SpreadsheetApp.getActive();
   Object.keys(TABS).forEach(name => {
@@ -526,6 +569,7 @@ function ensureStructure_() {
     const isNew = !sh;
     if (!sh) sh = ss.insertSheet(name);
     const headers = TABS[name];
+    if (name === 'Properties') migrateProperties_(sh);
     const current = sh.getRange(1, 1, 1, headers.length).getValues()[0];
     if (current.join('|') !== headers.join('|')) {
       sh.getRange(1, 1, 1, headers.length).setValues([headers]);
@@ -533,9 +577,9 @@ function ensureStructure_() {
     sh.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#e8eaed');
     sh.setFrozenRows(1);
     if (isNew && name === 'Properties') {
-      sh.getRange(2, 1, 1, 2).setValues([[EXAMPLE_PREFIX + ' 123 Main St', 4]]).setFontColor('#9aa0a6').setFontStyle('italic');
-      sh.getRange(1, 1).setNote('One row per property. Rows starting with "e.g." are ignored.');
-      sh.getRange(1, 2).setNote('Total number of units (whole number). Use 1 (or blank) for a single-unit property.');
+      sh.getRange(2, 1, 1, 3).setValues([[EXAMPLE_PREFIX + ' Main St', EXAMPLE_PREFIX + ' 123 Main St, Springfield', 4]])
+        .setFontColor('#9aa0a6').setFontStyle('italic');
+      setPropertyNotes_(sh);
     }
     if (isNew && name === 'Lists') {
       sh.getRange(2, 1, 1, 2).setValues([[EXAMPLE_PREFIX + ' Business Checking', EXAMPLE_PREFIX + ' Repairs']])
