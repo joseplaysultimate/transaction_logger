@@ -216,3 +216,15 @@ details.manual summary { cursor: pointer; color: var(--primary); font-weight: 60
 .new-form select, .new-form input { display: block; width: 100%; margin-top: 6px; min-height: var(--tap); padding: 10px 12px;
   border-radius: 12px; border: 1.5px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-weight: 400; }
 .new-form .field { margin: 8px 0; }
+.menu-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 14px; margin: 8px 0;
+  border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.menu-item:disabled { opacity: .5; }
+.menu-icon { font-size: 24px; width: 32px; text-align: center; }
+.menu-text { flex: 1; display: flex; flex-direction: column; }
+.menu-text small, .list-head small { color: var(--muted); font-size: 14px; }
+.menu-chev { font-size: 24px; color: var(--muted); }
+.list-item { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin: 8px 0; padding: 4px 10px 10px; }
+.list-item.inactive { opacity: .6; }
+.list-head { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-height: 52px; padding: 8px 4px 0;
+  border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.card textarea { font-size: 13px; }

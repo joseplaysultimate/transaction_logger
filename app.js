@@ -3,7 +3,7 @@
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
 const MIN_SCRIPT_VERSION = 6;
-const LATEST_SCRIPT_VERSION = 6;
+const LATEST_SCRIPT_VERSION = 7;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
@@ -176,7 +176,7 @@ async function loadConfig(settings = state.settings) {
   const d = await api('GET', null, settings);
   const cfg = {
     properties: d.properties || [], categories: d.categories || [], accounts: d.accounts || [],
-    contacts: d.contacts || [], user: d.user || '', scriptVersion: Number(d.scriptVersion) || 0,
+    contacts: d.contacts || [], user: d.user || '', scriptVersion: Number(d.scriptVersion) || 0, role: d.role || 'User',
   };
   return cfg;
 }
@@ -200,9 +200,9 @@ async function refreshConfig(silent) {
 /* ═════════════ Navigation ═════════════ */
 const TITLES = {
   setup: 'Settings', invite: 'Set up', home: 'Transaction Logger', context: 'Details', loading: 'Processing',
-  error: 'Problem', review: 'Review', done: 'Saved', drafts: 'Drafts',
+  error: 'Problem', review: 'Review', done: 'Saved', drafts: 'Drafts', manage: 'Manage',
 };
-const BACK = { setup: 'home', context: 'home', error: 'context', review: 'context', drafts: 'home', done: 'home' };
+const BACK = { manage: 'home', setup: 'home', context: 'home', error: 'context', review: 'context', drafts: 'home', done: 'home' };
 
 function show(name) {
   document.querySelectorAll('.screen').forEach((s) => { s.hidden = s.id !== 'screen-' + name; });
@@ -216,6 +216,7 @@ function show(name) {
 }
 
 $('btn-back').addEventListener('click', () => {
+  if (state.screen === 'manage' && state.manage.view !== 'menu') return renderManage('menu');
   const target = BACK[state.screen];
   if (target === 'home') resetFlow();
   show(target || 'home');
@@ -760,8 +761,9 @@ function newForm(fields, onAdd, buttonLabel = 'Add') {
     let input;
     if (fd.choices) {
       // a list to pick from, plus "Other…" for a user-defined value
-      input = el('select', {}, ...fd.choices.map((c) => el('option', { value: c, selected: c === fd.value }, c)),
-        el('option', { value: '__other' }, '+ Add new…'));
+      input = el('select', {}, fd.allowBlank ? el('option', { value: '', selected: !fd.value }, '(none)') : null,
+        ...fd.choices.map((c) => el('option', { value: c, selected: c === fd.value }, c)),
+        fd.noCustom ? null : el('option', { value: '__other' }, '+ Add new…'));
       const custom = el('input', { type: 'text', placeholder: `Type a ${fd.label.toLowerCase()}`, hidden: true });
       input.addEventListener('change', () => { custom.hidden = input.value !== '__other'; if (!custom.hidden) custom.focus(); });
       inputs[fd.key] = () => (input.value === '__other' ? custom.value : input.value);
@@ -1098,6 +1100,290 @@ async function openDrafts() {
       onclick: async () => { if (confirm('Delete this draft?')) { await idb.del('drafts', d.id); openDrafts(); updateCounts(); } },
     }, '🗑'))));
 }
+
+/* ═════════════ Manage (properties, accounts, categories, users, reports, updates) ═════════════ */
+const MANAGE_MIN_SCRIPT = 7;
+const GOOGLE_API_SETTINGS_URL = 'https://script.google.com/home/usersettings';
+state.manage = { view: 'menu', info: null };
+
+const isAdmin = () => !!(state.config && state.config.role === 'Admin');
+const manageCall = (op, data = {}) => api('POST', { action: 'manage', op, ...data });
+
+const LIST_SPECS = {
+  Properties: {
+    title: 'Properties', noun: 'property',
+    label: (v) => v[0],
+    sub: (v) => [v[1], v[2] && v[2] !== '0' ? `${v[2]} unit${v[2] === '1' ? '' : 's'}` : '', v[3], v[4]].filter(Boolean).join(' · '),
+    fields: (v, rows) => [
+      { key: '0', label: 'Nickname', placeholder: 'e.g. Oak Plaza', required: true, value: v[0] },
+      { key: '1', label: 'Full name or address', placeholder: 'e.g. 1450 Oak St, Springfield', value: v[1] },
+      { key: '2', label: 'Number of units', type: 'number', value: v[2] || '1' },
+      { key: '3', label: 'Type', choices: withUsed(['Rental', 'Business'], rows.map((r) => r.values[3]).concat(v[3] || [])), value: v[3] || 'Rental' },
+      { key: '4', label: 'Property type', allowBlank: true, choices: withUsed(PROPERTY_TYPES, rows.map((r) => r.values[4]).concat(v[4] || [])), value: v[4] || '' },
+    ],
+  },
+  Accounts: {
+    title: 'Accounts', noun: 'account',
+    label: (v) => v[0],
+    sub: (v) => (v[1] ? `ending ${v[1]}` : ''),
+    fields: (v) => [
+      { key: '0', label: 'Account name', placeholder: 'e.g. Chase - SW Business', required: true, value: v[0] },
+      { key: '1', label: 'Last 4 digits', placeholder: '7373', type: 'tel', maxlength: 4, value: v[1] },
+    ],
+  },
+  Categories: {
+    title: 'Categories', noun: 'category',
+    label: (v) => v[0],
+    sub: (v) => [v[1], v[2]].filter(Boolean).join(' · '),
+    fields: (v, rows) => [
+      { key: '0', label: 'Category', placeholder: 'Volant category: detail, e.g. Repairs: Water Heater', required: true, value: v[0] },
+      { key: '1', label: 'Type', choices: withUsed(['Expense', 'Income'], rows.map((r) => r.values[1]).concat(v[1] || [])), value: v[1] || 'Expense' },
+      { key: '2', label: 'Used for property Type', choices: withUsed(['Rental', 'Business'],
+        rows.map((r) => r.values[2]).concat(cfg().properties.map((p) => p.kind), v[2] || [])), value: v[2] || 'Rental' },
+    ],
+  },
+};
+
+function openManage() {
+  if (!state.settings) return openSettings();
+  show('manage');
+  renderManage('menu');
+  if ((state.config && state.config.scriptVersion || 0) >= MANAGE_MIN_SCRIPT) {
+    manageCall('info').then((d) => {
+      state.manage.info = d;
+      if (state.config) { state.config.role = d.role; saveConfig(state.config); }
+      if (state.screen === 'manage' && state.manage.view === 'menu') renderManage('menu');
+    }).catch(() => {});
+  }
+}
+
+function manageBody(title) {
+  state.manage.titleText = title;
+  $('title').textContent = title;
+  const body = $('manage-body');
+  body.replaceChildren();
+  window.scrollTo(0, 0);
+  return body;
+}
+
+function menuItem(icon, title, sub, onclick, disabled) {
+  return el('button', { class: 'menu-item', onclick, disabled: !!disabled },
+    el('span', { class: 'menu-icon', 'aria-hidden': 'true' }, icon),
+    el('span', { class: 'menu-text' }, el('b', {}, title), sub ? el('small', {}, sub) : null),
+    el('span', { class: 'menu-chev', 'aria-hidden': 'true' }, '›'));
+}
+
+function renderManage(view, arg) {
+  state.manage.view = view;
+  if (view === 'list') return renderManageList(arg);
+  if (view === 'users') return renderManageUsers();
+  if (view === 'reports') return renderManageReports();
+  if (view === 'update') return renderManageUpdate();
+
+  const body = manageBody('Manage');
+  const v = state.config ? state.config.scriptVersion || 0 : 0;
+  if (v < MANAGE_MIN_SCRIPT) {
+    body.append(el('div', { class: 'card warn' },
+      el('h3', {}, 'One-time manual update needed'),
+      el('p', {}, `This log's Google script is version ${v || 'unknown'}. The Manage page needs version ${MANAGE_MIN_SCRIPT}, which adds in-app updates. ` +
+        'The Sheet owner needs to install it by hand once (it asks Google for new permissions). After that, updates are one tap from here.'),
+      el('a', { href: UPDATE_HELP_URL, target: '_blank', rel: 'noopener' }, 'How to update (for the Sheet owner)'),
+      el('button', { class: 'btn secondary block', style: 'margin-top:10px', onclick: async () => { await refreshConfig(false); renderManage('menu'); } }, 'Check again')));
+    return;
+  }
+  const c = cfg();
+  const info = state.manage.info;
+  body.append(
+    el('p', { class: 'muted small' }, `Signed in as ${c.user || '?'} · ${isAdmin() ? 'Admin' : 'User'}`),
+    menuItem('🏠', 'Properties', `${c.properties.length} properties`, () => renderManage('list', 'Properties')),
+    menuItem('💳', 'Accounts', `${c.accounts.length} accounts`, () => renderManage('list', 'Accounts')),
+    menuItem('🧾', 'Categories', `${c.categories.length} categories`, () => renderManage('list', 'Categories')),
+    isAdmin() ? menuItem('👥', 'Users', 'Add people, invite links, roles', () => renderManage('users')) : null,
+    menuItem('📧', 'Reports', 'Email the Volant summary and CSVs', () => renderManage('reports')),
+    isAdmin() ? menuItem('⬆️', 'Update & deploy', info && info.latestVersion > v
+      ? `Version ${info.latestVersion} available (you have ${v})` : `Version ${v}${info && info.latestVersion ? ' · up to date' : ''}`, () => renderManage('update')) : null,
+  );
+  if (!isAdmin()) body.append(el('p', { class: 'muted small' }, 'Only Admins can edit or delete items, manage users and install updates.'));
+}
+
+/* Lists: Properties / Accounts / Categories */
+async function renderManageList(tab) {
+  const spec = LIST_SPECS[tab];
+  const body = manageBody(spec.title);
+  body.append(el('div', { class: 'spinner' }));
+  let data;
+  try { data = await manageCall('rows', { tab }); } catch (e) {
+    body.replaceChildren(el('div', { class: 'card danger' }, el('p', {}, e instanceof NetError ? 'You are offline.' : e.message)));
+    return;
+  }
+  if (state.manage.view !== 'list') return;
+  drawList(tab, data.rows);
+}
+
+function drawList(tab, rows) {
+  const spec = LIST_SPECS[tab];
+  const body = manageBody(spec.title);
+  const afterChange = async (d, msg) => { toast(msg); await refreshConfig(true); drawList(tab, d.rows); };
+  const addForm = newForm(spec.fields([], rows), async (v) => {
+    try { afterChange(await manageCall('saveRow', { tab, values: spec.fields([], rows).map((f) => v[f.key]) }), `Added ${v['0']}`); }
+    catch (e) { toast(e instanceof NetError ? 'You are offline.' : e.message, 5000); }
+  });
+  const search = el('input', { type: 'search', class: 'search', placeholder: `Search ${spec.title.toLowerCase()}` });
+  const list = el('div');
+  const draw = () => {
+    const q = norm(search.value);
+    const hits = rows.filter((r) => !q || norm(r.values.join(' ')).includes(q));
+    list.replaceChildren(...(hits.length ? hits.map((r) => {
+      const item = el('div', { class: 'list-item' });
+      const head = el('button', { class: 'list-head', onclick: () => {
+        if (!isAdmin()) return toast('Only an Admin can edit');
+        if (item.querySelector('.new-form')) return;
+        const form = newForm(spec.fields(r.values, rows), async (v) => {
+          try { afterChange(await manageCall('saveRow', { tab, row: r.row, key: r.values[0], values: spec.fields(r.values, rows).map((f) => v[f.key]) }), 'Saved'); }
+          catch (e) { toast(e instanceof NetError ? 'You are offline.' : e.message, 5000); }
+        }, 'Save');
+        form.el.append(el('button', { class: 'btn danger-outline block', style: 'margin-top:8px', onclick: async () => {
+          if (!confirm(`Delete "${r.values[0]}"? Past Log entries keep their text.`)) return;
+          try { afterChange(await manageCall('deleteRow', { tab, row: r.row, key: r.values[0] }), 'Deleted'); }
+          catch (e) { toast(e instanceof NetError ? 'You are offline.' : e.message, 5000); }
+        } }, `Delete ${spec.noun}`));
+        if (tab !== 'Categories') form.el.prepend(el('p', { class: 'muted small' }, 'Renaming only affects new entries; past Log entries keep the old name.'));
+        item.append(form.el); form.open();
+      } }, el('b', {}, spec.label(r.values)), spec.sub(r.values) ? el('small', {}, spec.sub(r.values)) : null);
+      item.append(head);
+      return item;
+    }) : [el('p', { class: 'muted' }, 'Nothing here yet.')]));
+  };
+  search.addEventListener('input', draw);
+  draw();
+  body.append(el('div', { class: 'opts', style: 'margin-bottom:8px' }, opt(`+ Add ${spec.noun}`, false, () => addForm.open(), 'new wide')),
+    addForm.el, search, list);
+}
+
+/* Users */
+function invitePanel(name, link) {
+  const box = el('div', { class: 'card' },
+    el('h3', {}, `Invite for ${name}`),
+    el('p', { class: 'muted small' }, 'Send this link to them. It signs in as this person, so share it like a password.'),
+    el('textarea', { rows: 3, readonly: true, value: link, onclick: (e) => e.target.select() }),
+    el('div', { class: 'row' },
+      el('button', { class: 'btn secondary', onclick: async () => toast(await copyText(link) ? 'Link copied' : 'Copy failed') }, 'Copy'),
+      navigator.share ? el('button', { class: 'btn primary', onclick: () => navigator.share({ title: 'Transaction Logger invite', url: link }).catch(() => {}) }, 'Share…') : null));
+  return box;
+}
+
+async function renderManageUsers(notice) {
+  const body = manageBody('Users');
+  body.append(el('div', { class: 'spinner' }));
+  let users;
+  try { users = (await manageCall('users')).users; } catch (e) {
+    body.replaceChildren(el('div', { class: 'card danger' }, el('p', {}, e instanceof NetError ? 'You are offline.' : e.message)));
+    return;
+  }
+  if (state.manage.view !== 'users') return;
+  body.replaceChildren();
+  if (notice) body.append(notice);
+  const addForm = newForm([
+    { key: 'name', label: 'Name', placeholder: 'e.g. Judy', required: true },
+    { key: 'role', label: 'Role', choices: ['User', 'Admin'], value: 'User', noCustom: true },
+  ], async (v) => {
+    try {
+      const d = await manageCall('addUser', { name: v.name, role: v.role });
+      renderManageUsers(invitePanel(d.name, d.inviteLink));
+    } catch (e) { toast(e instanceof NetError ? 'You are offline.' : e.message, 5000); }
+  });
+  body.append(el('div', { class: 'opts', style: 'margin-bottom:8px' }, opt('+ Add user', false, () => addForm.open(), 'new wide')), addForm.el);
+  const act = async (fn) => { try { await fn(); } catch (e) { toast(e instanceof NetError ? 'You are offline.' : e.message, 5000); } };
+  for (const u of users) {
+    const actions = el('div', { class: 'row', hidden: true },
+      u.active ? el('button', { class: 'btn secondary', onclick: () => act(async () => { const d = await manageCall('invite', { name: u.name }); renderManageUsers(invitePanel(d.name, d.inviteLink)); }) }, 'Invite link') : null,
+      u.active ? el('button', { class: 'btn secondary', onclick: () => act(async () => { await manageCall('setUser', { name: u.name, role: u.role === 'Admin' ? 'User' : 'Admin' }); renderManageUsers(); }) }, u.role === 'Admin' ? 'Make User' : 'Make Admin') : null,
+      el('button', { class: u.active ? 'btn danger-outline' : 'btn secondary', onclick: () => act(async () => {
+        if (u.active && !confirm(`Deactivate ${u.name}? Their phone stops working immediately.`)) return;
+        await manageCall('setUser', { name: u.name, active: !u.active }); renderManageUsers();
+      }) }, u.active ? 'Deactivate' : 'Reactivate'));
+    body.append(el('div', { class: 'list-item' + (u.active ? '' : ' inactive') },
+      el('button', { class: 'list-head', onclick: () => { actions.hidden = !actions.hidden; } },
+        el('b', {}, u.name), el('small', {}, [u.role, u.active ? 'Active' : 'Deactivated', u.created ? `added ${u.created}` : ''].filter(Boolean).join(' · '))),
+      actions));
+  }
+}
+
+/* Reports */
+function renderManageReports() {
+  const body = manageBody('Reports');
+  const now = new Date().getFullYear();
+  const year = el('select', {}, ...[now, now - 1, now - 2, now - 3].map((y) => el('option', { value: y, selected: y === now - 1 && new Date().getMonth() < 4 }, String(y))));
+  const info = state.manage.info || {};
+  const email = el('input', { type: 'email', placeholder: 'you@example.com', autocapitalize: 'off', value: LS.get('txl.reportEmail', '') || info.ownerEmail || '' });
+  const send = el('button', { class: 'btn primary block xl', onclick: async () => {
+    send.disabled = true; send.textContent = 'Sending…';
+    try {
+      const d = await manageCall('report', { year: year.value, to: email.value.trim() });
+      LS.set('txl.reportEmail', email.value.trim());
+      toast(`Sent ${d.year} report (${d.count} entries) to ${d.to}`, 5000);
+    } catch (e) { toast(e instanceof NetError ? 'You are offline.' : e.message, 6000); }
+    finally { send.disabled = false; send.textContent = 'Generate report & email'; }
+  } }, 'Generate report & email');
+  body.append(
+    el('div', { class: 'card' },
+      el('h3', {}, 'Volant year-end report'),
+      el('p', { class: 'muted small' }, 'Emails a summary table (Volant category × property) and attaches one CSV per property in Volant\'s transaction layout, plus the full year\'s log.'),
+      el('label', { class: 'field' }, 'Tax year', year),
+      el('label', { class: 'field' }, 'Send to', email)),
+    send);
+}
+
+/* Update & deploy */
+function renderManageUpdate(result) {
+  const body = manageBody('Update & deploy');
+  const v = state.config ? state.config.scriptVersion || 0 : 0;
+  const info = state.manage.info || {};
+  const latest = info.latestVersion;
+  body.append(el('div', { class: 'card' },
+    el('p', {}, el('b', {}, 'This log’s script: '), `version ${v}`),
+    el('p', {}, el('b', {}, 'Latest available: '), latest ? `version ${latest}` : (info.latestError ? `unknown (${info.latestError})` : 'checking…')),
+    el('p', { class: 'muted small' }, 'Updating installs the latest script from the app’s GitHub repository and deploys it. Your data, users and settings are kept, and the web address stays the same.')));
+  if (result) body.append(result);
+  const run = async (force) => {
+    if (!confirm(force ? 'Reinstall the latest version now?' : `Update this log to version ${latest}?`)) return;
+    const status = el('div', { class: 'status' }, 'Downloading and installing…');
+    body.append(status);
+    try {
+      const d = await manageCall('update', { force });
+      if (d.upToDate) return renderManageUpdate(el('div', { class: 'status ok' }, `Already up to date (version ${d.version}).`));
+      if (d.apiDisabled) {
+        return renderManageUpdate(el('div', { class: 'card warn' }, el('h3', {}, 'One switch to turn on'),
+          el('p', {}, 'The Sheet owner (the Google account that deployed the script) needs to turn on “Google Apps Script API” once.'),
+          el('a', { class: 'btn primary block', href: GOOGLE_API_SETTINGS_URL, target: '_blank', rel: 'noopener', style: 'display:flex;align-items:center;justify-content:center;text-decoration:none' }, 'Open Google setting'),
+          el('p', { class: 'muted small' }, 'Switch “Google Apps Script API” to On, come back, and tap Update again.')));
+      }
+      if (d.needsAuth) {
+        return renderManageUpdate(el('div', { class: 'card warn' }, el('h3', {}, 'Owner approval needed'), el('p', {}, d.error),
+          el('a', { href: UPDATE_HELP_URL, target: '_blank', rel: 'noopener' }, 'How to update by hand')));
+      }
+      status.textContent = 'Installed. Finishing setup…';
+      // The new version needs a moment to go live; then run its Set up / Repair.
+      for (let i = 0; i < 4; i++) {
+        await new Promise((r) => setTimeout(r, 2500));
+        try { await manageCall('repair'); break; } catch (e) { if (i === 3) throw e; }
+      }
+      await refreshConfig(true);
+      try { state.manage.info = await manageCall('info'); } catch { /* ignore */ }
+      renderManageUpdate(el('div', { class: 'status ok' }, `Updated to version ${d.to}.`));
+    } catch (e) {
+      status.className = 'status error';
+      status.textContent = e instanceof NetError ? 'You are offline.' : `Update failed: ${e.message}`;
+    }
+  };
+  const upToDate = latest && v >= latest;
+  body.append(
+    el('button', { class: 'btn primary block xl', disabled: !latest || upToDate, onclick: () => run(false) }, upToDate ? 'Up to date' : 'Update & deploy'),
+    el('button', { class: 'btn ghost block', onclick: () => run(true) }, 'Reinstall latest version'));
+  if (!latest) manageCall('info').then((d) => { state.manage.info = d; if (state.manage.view === 'update') renderManageUpdate(); }).catch(() => {});
+}
+
+$('btn-manage').addEventListener('click', () => openManage());
 
 /* ═════════════ Boot ═════════════ */
 function boot() {

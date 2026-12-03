@@ -113,24 +113,34 @@ Volant asks for receipts or invoices for repairs, maintenance and improvements o
 
 ## Updating the script
 
-When a new version of `apps-script/Code.gs` is released:
-1. Sheet → **Extensions → Apps Script** → select all the code in `Code.gs`, delete it, and paste in the new version → 💾 **Save**.
-2. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.** The URL stays the same.
-3. Your API key, users and data are kept.
+**Normally (one tap):** in the app, open **🏠 Properties, users & reports → Update & deploy** and tap **Update & deploy** (Admins only). It downloads the latest script from this repository, installs it, creates a new version and moves the existing deployment to it. Your data, users and settings are kept, and the web address doesn't change.
 
-**How the app knows:** the script has a version number, shown in the app under ⚙️ Settings. If a household's script is older than the app needs, the app shows a red **"Sheet script needs updating"** banner. Processing and saving are paused, drafts still work, and nothing is lost. After updating, tap **Check again**. If the script works but a newer one exists, Settings shows "Update available".
+**One-time setup for one-tap updates (Sheet owner):**
+1. Turn on **Google Apps Script API** for your Google account at [script.google.com/home/usersettings](https://script.google.com/home/usersettings). The app shows a button for this if it's off.
+2. Install script **version 7** by hand once (steps below). Version 7 adds the permissions needed for self-updating and emailing reports, and Google requires the owner to approve new permissions.
 
-## Managing users
+**By hand** (first time, or when an update needs new Google permissions; the app will say so):
+1. Sheet → **Extensions → Apps Script**. Replace all of `Code.gs` with the new version, and replace `appsscript.json` too → 💾 **Save**.
+2. Select the function **menuSetup** and click **Run**. Approve the new permissions when Google asks. (Or reload the Sheet and use **Receipt Logger → Set up / Repair**.)
+3. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.** The URL stays the same.
+4. Your API key, users and data are kept.
 
-| Task | How |
-|---|---|
-| Show someone's link again | Receipt Logger → **Show invite link** |
-| Remove someone's access | Receipt Logger → **Deactivate user**. Takes effect immediately. |
-| Give someone a new link (e.g. lost phone) | Deactivate them, then **Add user** again with the same name |
+**How the app knows:** the script has a version number, shown in the app under ⚙️ Settings. If a household's script is older than the app needs, the app shows a red **"Sheet script needs updating"** banner. Processing and saving are paused, drafts still work, and nothing is lost. After updating, tap **Check again**. If the script works but a newer one exists, Settings and the Manage page show "Update available".
 
-Treat invite links like passwords: anyone with one can add entries to your log.
+## Managing everything from the app
 
----
+Tap **🏠 Properties, users & reports** on the app's home screen.
+
+| Section | What you can do | Who |
+|---|---|---|
+| Properties, Accounts, Categories | View and add; edit or delete | Everyone can add; Admins edit and delete |
+| Users | Add a person (gets an invite link to copy or share), show someone's invite link again, make Admin or User, deactivate or reactivate | Admins |
+| Reports | **Generate report & email**: a summary table by Volant category and property for a tax year, plus one CSV per property in Volant's layout and the full year's log | Everyone |
+| Update & deploy | Install the latest script in one tap | Admins |
+
+**Roles:** if nobody is an Admin yet, the first active user automatically becomes Admin. There must always be at least one active Admin. Invite links work like passwords; deactivating a user stops their phone immediately.
+
+The Sheet's **Receipt Logger** menu still works too, but you shouldn't need it after setup.
 
 ## Using the app
 

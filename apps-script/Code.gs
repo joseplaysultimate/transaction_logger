@@ -22,7 +22,10 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 6;
+const SCRIPT_VERSION = 7;
+
+// Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
+const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
 
 const MODEL = 'claude-sonnet-5-5';
 const ANTHROPIC_VERSION = '2026-10-21';
@@ -37,7 +40,7 @@ const TABS = {
   Categories: ['Category', 'Type', 'Schedule'],
   Accounts: ['Account', 'Last_4'],
   Contacts: ['Name', 'Last_Used', 'Use_Count'],
-  Users: ['Name', 'Token', 'Active', 'Created'],
+  Users: ['Name', 'Token', 'Active', 'Created', 'Role'],
 };
 
 const OVERHEAD_NAME = 'Overhead';
@@ -203,7 +206,8 @@ function menuAddUser() {
     return ui.alert('An active user named "' + name + '" already exists. Use "Show invite link" instead.');
   }
   const token = Utilities.getUuid().replace(/-/g, '');
-  sh.appendRow([name, token, true, new Date()]);
+  const hasAdmin = rows.some(r => isActive_(r[2]) && /^admin$/i.test(String(r[4] || '')));
+  sh.appendRow([name, token, true, new Date(), hasAdmin ? 'User' : 'Admin']);
   showInvite_(name, token);
 }
 
@@ -245,6 +249,22 @@ function menuHelp() {
     SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
+function inviteLink_(webapp, token) {
+  const appUrl = PropertiesService.getScriptProperties().getProperty('APP_URL') || DEFAULT_APP_URL;
+  const code = Utilities.base64EncodeWebSafe(JSON.stringify({ u: webapp, t: token }), Utilities.Charset.UTF_8)
+    .replace(/=+$/, '');
+  return appUrl + '#join=' + code;
+}
+
+/** The deployed /exec URL, from the running web app or the saved WEBAPP_URL. */
+function webappUrl_() {
+  let url = '';
+  try { url = ScriptApp.getService().getUrl() || ''; } catch (e) { /* not deployed */ }
+  const props = PropertiesService.getScriptProperties();
+  if (/\/exec$/.test(url)) { props.setProperty('WEBAPP_URL', url); return url; }
+  return props.getProperty('WEBAPP_URL') || '';
+}
+
 function showInvite_(name, token) {
   const ui = SpreadsheetApp.getUi();
   const props = PropertiesService.getScriptProperties();
@@ -263,10 +283,7 @@ function showInvite_(name, token) {
     }
     props.setProperty('WEBAPP_URL', webapp);
   }
-  const appUrl = props.getProperty('APP_URL') || DEFAULT_APP_URL;
-  const code = Utilities.base64EncodeWebSafe(JSON.stringify({ u: webapp, t: token }), Utilities.Charset.UTF_8)
-    .replace(/=+$/, '');
-  const link = appUrl + '#join=' + code;
+  const link = inviteLink_(webapp, token);
 
   const t = HtmlService.createTemplate(INVITE_HTML_);
   t.name = name;
@@ -309,9 +326,10 @@ const INVITE_HTML_ = `<!doctype html><html><head><base target="_top">
 
 function doGet(e) {
   try {
-    const user = auth_(e && e.parameter && e.parameter.token);
+    const who = authUser_(e && e.parameter && e.parameter.token);
     const cfg = getConfig_();
-    cfg.user = user;
+    cfg.user = who.name;
+    cfg.role = who.role;
     cfg.setupComplete = cfg.properties.length > 0;
     cfg.ok = true;
     cfg.scriptVersion = SCRIPT_VERSION;
@@ -324,7 +342,9 @@ function doGet(e) {
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    const user = auth_(body.token);
+    const who = authUser_(body.token);
+    const user = who.name;
+    if (body.action === 'manage') return json_(Object.assign({ scriptVersion: SCRIPT_VERSION }, manage_(body, who)));
     if (body.action === 'parse') return json_(Object.assign({ ok: true, scriptVersion: SCRIPT_VERSION }, parse_(body)));
     if (body.action === 'save') return json_(Object.assign({ scriptVersion: SCRIPT_VERSION }, save_(body.record || {}, user)));
     throw new Error('Unknown action');
@@ -337,15 +357,322 @@ function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-function auth_(token) {
+function auth_(token) { return authUser_(token).name; }
+
+/** Returns {name, role}. If nobody is an Admin yet, the first active user becomes Admin. */
+function authUser_(token) {
   checkCopy_();
   token = String(token || '').trim();
   if (!token) throw new Error('Missing token');
   const sh = SpreadsheetApp.getActive().getSheetByName('Users');
   if (!sh) throw new Error('Not set up yet: run Receipt Logger → Set up');
+  ensureAdmin_(sh);
   const row = dataRows_(sh).find(r => String(r[1]) === token);
   if (!row || !isActive_(row[2])) throw new Error('Invalid or deactivated token');
-  return String(row[0]);
+  return { name: String(row[0]), role: /^admin$/i.test(String(row[4] || '')) ? 'Admin' : 'User' };
+}
+
+function ensureAdmin_(sh) {
+  if (sh.getRange(1, 5).getValue() !== 'Role') sh.getRange(1, 5).setValue('Role').setFontWeight('bold').setBackground('#e8eaed');
+  const rows = dataRows_(sh);
+  if (rows.some(r => isActive_(r[2]) && /^admin$/i.test(String(r[4] || '')))) return;
+  const i = rows.findIndex(r => isActive_(r[2]) && String(r[0]).trim());
+  if (i >= 0) sh.getRange(i + 2, 5).setValue('Admin');
+}
+
+/* ───────────────────────────── Manage (in-app admin) ───────────────────────────── */
+
+const EDITABLE_TABS_ = ['Properties', 'Accounts', 'Categories'];
+
+function manage_(body, who) {
+  const isAdmin = who.role === 'Admin';
+  const needAdmin = () => { if (!isAdmin) throw new Error('Only an Admin can do this'); };
+  switch (body.op) {
+    case 'info': {
+      let latest = null, latestError = '';
+      try { latest = latestRemote_().version; } catch (e) { latestError = String(e.message || e); }
+      let ownerEmail = '';
+      try { ownerEmail = Session.getEffectiveUser().getEmail(); } catch (e) { /* not available */ }
+      return { ok: true, role: who.role, user: who.name, latestVersion: latest, latestError: latestError, ownerEmail: ownerEmail };
+    }
+    case 'update': needAdmin(); return update_(!!body.force);
+    case 'repair': needAdmin(); ensureStructure_(); return { ok: true };
+    case 'users': needAdmin(); return { ok: true, users: listUsers_() };
+    case 'addUser': needAdmin(); return withLock_(() => addUser_(body.name, body.role));
+    case 'invite': needAdmin(); return inviteFor_(body.name);
+    case 'setUser': needAdmin(); return withLock_(() => setUser_(body.name, body.active, body.role));
+    case 'rows': return rowsOf_(body.tab);
+    case 'saveRow':
+      if (body.row) needAdmin();   // editing an existing row is Admin-only; adding is open to everyone
+      return withLock_(() => saveRow_(body.tab, body.row, body.key, body.values));
+    case 'deleteRow': needAdmin(); return withLock_(() => deleteRow_(body.tab, body.row, body.key));
+    case 'report': return report_(body.year, body.to);
+  }
+  throw new Error('Unknown manage operation');
+}
+
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Server busy, try again');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/* Users */
+function listUsers_() {
+  return dataRows_(sheet_('Users')).filter(r => String(r[0]).trim()).map(r => ({
+    name: String(r[0]), active: isActive_(r[2]), role: /^admin$/i.test(String(r[4] || '')) ? 'Admin' : 'User',
+    created: r[3] instanceof Date ? r[3].toISOString().slice(0, 10) : String(r[3] || ''),
+  }));
+}
+
+function addUser_(name, role) {
+  name = cleanName_(name);
+  if (!name) throw new Error('Name is required');
+  const sh = sheet_('Users');
+  if (dataRows_(sh).some(r => norm_(r[0]) === norm_(name) && isActive_(r[2]))) {
+    throw new Error('An active user named "' + name + '" already exists');
+  }
+  const token = Utilities.getUuid().replace(/-/g, '');
+  sh.appendRow([name, token, true, new Date(), role === 'Admin' ? 'Admin' : 'User']);
+  return inviteFor_(name);
+}
+
+function inviteFor_(name) {
+  const row = dataRows_(sheet_('Users')).find(r => norm_(r[0]) === norm_(name) && isActive_(r[2]));
+  if (!row) throw new Error('No active user named "' + name + '"');
+  const webapp = webappUrl_();
+  if (!webapp) throw new Error('Web app URL unknown. Deploy the script first.');
+  return { ok: true, name: String(row[0]), inviteLink: inviteLink_(webapp, String(row[1])) };
+}
+
+function setUser_(name, active, role) {
+  const sh = sheet_('Users');
+  const rows = dataRows_(sh);
+  const i = rows.findIndex(r => norm_(r[0]) === norm_(name) && (active === true ? true : isActive_(r[2])));
+  if (i < 0) throw new Error('No user named "' + name + '"');
+  const after = rows.map(r => r.slice());
+  if (active !== undefined && active !== null) after[i][2] = !!active;
+  if (role) after[i][4] = role === 'Admin' ? 'Admin' : 'User';
+  if (!after.some(r => isActive_(r[2]) && /^admin$/i.test(String(r[4] || '')))) {
+    throw new Error('There must be at least one active Admin');
+  }
+  sh.getRange(i + 2, 3).setValue(after[i][2]);
+  sh.getRange(i + 2, 5).setValue(after[i][4] || 'User');
+  return { ok: true, users: listUsers_() };
+}
+
+/* Properties / Accounts / Categories */
+function rowsOf_(tab) {
+  if (EDITABLE_TABS_.indexOf(tab) < 0) throw new Error('Unknown list');
+  const sh = sheet_(tab);
+  const headers = TABS[tab];
+  const n = sh.getLastRow() - 1;
+  const values = n > 0 ? sh.getRange(2, 1, n, headers.length).getDisplayValues() : [];
+  const rows = [];
+  values.forEach((v, i) => { if (isRealValue_(v[0])) rows.push({ row: i + 2, values: v }); });
+  return { ok: true, tab: tab, headers: headers, rows: rows };
+}
+
+function saveRow_(tab, row, key, values) {
+  if (EDITABLE_TABS_.indexOf(tab) < 0) throw new Error('Unknown list');
+  const sh = sheet_(tab);
+  const headers = TABS[tab];
+  const v = headers.map((h, j) => cleanName_(values && values[j] !== undefined ? values[j] : ''));
+  if (!v[0]) throw new Error(headers[0] + ' is required');
+  if (tab === 'Properties') { v[2] = Math.max(0, parseInt(v[2], 10) || 0); v[3] = canonType_(v[3], 'Rental'); }
+  if (tab === 'Accounts') v[1] = String(v[1]).replace(/\D/g, '').slice(-4);
+  if (tab === 'Categories') { v[1] = canonType_(v[1], 'Expense'); v[2] = canonType_(v[2], 'Rental'); }
+  const rows = dataRows_(sh);
+  const dupAt = rows.findIndex((r, i) => (i + 2) !== row && norm_(r[0]) === norm_(v[0]) &&
+    (tab !== 'Categories' || canonType_(r[2], 'Rental') === v[2]));
+  if (dupAt >= 0) throw new Error('"' + v[0] + '" already exists');
+  let target;
+  if (row) {
+    if (row < 2 || row > sh.getLastRow() || norm_(sh.getRange(row, 1).getValue()) !== norm_(key)) {
+      throw new Error('The list changed. Reload and try again.');
+    }
+    target = row;
+  } else {
+    sh.appendRow(v);
+    target = sh.getLastRow();
+  }
+  if (tab === 'Accounts') sh.getRange(target, 2).setNumberFormat('@');
+  sh.getRange(target, 1, 1, headers.length).setValues([v]).setFontColor(null).setFontStyle(null);
+  return rowsOf_(tab);
+}
+
+function deleteRow_(tab, row, key) {
+  if (EDITABLE_TABS_.indexOf(tab) < 0) throw new Error('Unknown list');
+  const sh = sheet_(tab);
+  if (!row || row < 2 || row > sh.getLastRow() || norm_(sh.getRange(row, 1).getValue()) !== norm_(key)) {
+    throw new Error('The list changed. Reload and try again.');
+  }
+  sh.deleteRow(row);
+  return rowsOf_(tab);
+}
+
+/* Reports */
+function report_(year, to) {
+  year = parseInt(year, 10) || new Date().getFullYear();
+  to = String(to || '').trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) throw new Error('Enter a valid email address');
+  const ss = SpreadsheetApp.getActive();
+  const tz = ss.getSpreadsheetTimeZone();
+  const H = TABS.Log, ix = name => H.indexOf(name);
+  const fmtDate = v => (v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(v || '').slice(0, 10));
+  const rows = dataRows_(sheet_('Log')).filter(r => String(r[ix('Client_ID')] || r[ix('Amount')]).trim() &&
+    parseInt(fmtDate(r[ix('Date')]).slice(0, 4), 10) === year);
+  const cfg = getConfig_();
+
+  // Totals: Volant category × property
+  const catType = {};
+  cfg.categories.forEach(c => { const g = volantOf_(c.name); if (!catType[g]) catType[g] = c.type; });
+  const groupOrder = [];
+  cfg.categories.forEach(c => { const g = volantOf_(c.name); if (groupOrder.indexOf(g) < 0) groupOrder.push(g); });
+  const propOrder = cfg.properties.map(p => p.name);
+  const totals = {}, used = {};
+  rows.forEach(r => {
+    const g = String(r[ix('Volant_Category')] || volantOf_(r[ix('Category')])) || '(uncategorized)';
+    const p = String(r[ix('Property')]);
+    totals[g] = totals[g] || {};
+    totals[g][p] = (totals[g][p] || 0) + (Number(r[ix('Amount')]) || 0);
+    used[p] = true;
+    if (groupOrder.indexOf(g) < 0) groupOrder.push(g);
+    if (!catType[g]) catType[g] = String(r[ix('Type')]);
+    if (propOrder.indexOf(p) < 0) propOrder.push(p);
+  });
+  const props = propOrder.filter(p => used[p]);
+  const money = n => '$' + (Math.round(n * 100) / 100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const td = 'style="border:1px solid #ddd;padding:4px 8px;text-align:right"';
+  const th = 'style="border:1px solid #ddd;padding:4px 8px;background:#f1f3f4;text-align:left"';
+  const section = type => {
+    const groups = groupOrder.filter(g => totals[g] && catType[g] === type);
+    if (!groups.length) return '';
+    let html = '<tr><th ' + th + ' colspan="' + (props.length + 2) + '">' + type + '</th></tr>';
+    const colSum = {}; let grand = 0;
+    groups.forEach(g => {
+      let rowSum = 0;
+      html += '<tr><td style="border:1px solid #ddd;padding:4px 8px">' + esc(g) + '</td>' + props.map(p => {
+        const v = totals[g][p] || 0; rowSum += v; colSum[p] = (colSum[p] || 0) + v; return '<td ' + td + '>' + (v ? money(v) : '') + '</td>';
+      }).join('') + '<td ' + td + '><b>' + money(rowSum) + '</b></td></tr>';
+      grand += rowSum;
+    });
+    html += '<tr><td style="border:1px solid #ddd;padding:4px 8px"><b>Total ' + type + '</b></td>' +
+      props.map(p => '<td ' + td + '><b>' + money(colSum[p] || 0) + '</b></td>').join('') + '<td ' + td + '><b>' + money(grand) + '</b></td></tr>';
+    return html;
+  };
+  const otherTypes = [];
+  groupOrder.forEach(g => { const t = catType[g]; if (totals[g] && t !== 'Income' && t !== 'Expense' && otherTypes.indexOf(t) < 0) otherTypes.push(t); });
+  const tableHtml = !rows.length ? '<p>No entries for ' + year + '.</p>'
+    : '<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px"><tr><th ' + th + '>Volant category</th>' +
+      props.map(p => '<th ' + th + '>' + esc(p) + '</th>').join('') + '<th ' + th + '>Total</th></tr>' +
+      section('Income') + section('Expense') + otherTypes.map(section).join('') + '</table>';
+
+  // CSV attachments
+  const csv = data => data.map(r => r.map(c => {
+    const s2 = String(c === null || c === undefined ? '' : c);
+    return /[",\n]/.test(s2) ? '"' + s2.replace(/"/g, '""') + '"' : s2;
+  }).join(',')).join('\r\n');
+  const attachments = [];
+  props.forEach(p => {
+    const data = [['Posting Date', 'Details', 'Description', 'Amount', 'Nature of Transaction', 'Category', 'Unit', 'Receipt']];
+    rows.filter(r => String(r[ix('Property')]) === p)
+      .sort((a, b) => fmtDate(a[ix('Date')]).localeCompare(fmtDate(b[ix('Date')])))
+      .forEach(r => {
+        const income = r[ix('Type')] === 'Income';
+        const who = income ? r[ix('Payer')] : r[ix('Payee')];
+        const desc = String(who || '') + (r[ix('Details')] ? ' - ' + r[ix('Details')] : '');
+        data.push([fmtDate(r[ix('Date')]), income ? 'Credit' : 'Debit', desc, Number(r[ix('Amount')]) || 0,
+          r[ix('Volant_Category')] || volantOf_(r[ix('Category')]), r[ix('Category')], r[ix('Unit')], r[ix('Receipt_URL')]]);
+      });
+    attachments.push(Utilities.newBlob(csv(data), 'text/csv', year + ' Volant - ' + p.replace(/[^\w .-]+/g, '_') + '.csv'));
+  });
+  const all = [H.slice(0, ix('Client_ID'))].concat(rows.map(r => r.slice(0, ix('Client_ID')).map((c, j) =>
+    j === ix('Date') ? fmtDate(c) : (c instanceof Date ? Utilities.formatDate(c, tz, 'yyyy-MM-dd HH:mm') : c))));
+  attachments.push(Utilities.newBlob(csv(all), 'text/csv', year + ' Transaction Log.csv'));
+
+  MailApp.sendEmail({
+    to: to,
+    subject: 'Receipt Logger report ' + year + ' (' + ss.getName() + ')',
+    htmlBody: '<p>Totals by Volant category and property for ' + year + ' (' + rows.length + ' entries).</p>' + tableHtml +
+      '<p>Attached: one CSV per property in Volant\'s transaction layout (Posting Date, Details, Description, Amount, Nature of Transaction), plus the full year\'s log.</p>',
+    attachments: attachments,
+  });
+  return { ok: true, count: rows.length, to: to, year: year };
+}
+
+/* Self-update: fetch latest code from GitHub, install it, version it, move the deployment to it */
+function latestRemote_() {
+  const get = name => {
+    const r = UrlFetchApp.fetch(UPDATE_BASE_URL + name + '?t=' + Date.now(), { muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) throw new Error('Could not download ' + name + ' (HTTP ' + r.getResponseCode() + ')');
+    return r.getContentText();
+  };
+  const src = get('Code.gs');
+  const m = /const SCRIPT_VERSION = (\d+);/.exec(src);
+  if (!m) throw new Error('Downloaded code has no version number');
+  return { src: src, manifest: get('appsscript.json'), version: Number(m[1]) };
+}
+
+function scriptApi_(method, path, body) {
+  const resp = UrlFetchApp.fetch('https://script.googleapis.com/v1/projects/' + ScriptApp.getScriptId() + path, {
+    method: method, contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    payload: body ? JSON.stringify(body) : undefined,
+  });
+  const code = resp.getResponseCode();
+  let data = {};
+  try { data = JSON.parse(resp.getContentText() || '{}'); } catch (e) { /* non-JSON */ }
+  if (code >= 300) {
+    const msg = (data.error && data.error.message) || ('HTTP ' + code);
+    if (/Apps Script API|has not been used|is disabled|not enabled/i.test(msg)) {
+      const err = new Error('API_DISABLED'); err.detail = msg; throw err;
+    }
+    if (code === 401 || code === 403) {
+      const err = new Error('NEEDS_AUTH'); err.detail = msg; throw err;
+    }
+    throw new Error('Google update error: ' + msg);
+  }
+  return data;
+}
+
+function update_(force) {
+  const remote = latestRemote_();
+  if (!force && remote.version <= SCRIPT_VERSION) return { ok: true, upToDate: true, version: SCRIPT_VERSION };
+  try {
+    const cur = scriptApi_('get', '/content');
+    const files = cur.files || [];
+    const curManifestFile = files.find(f => f.name === 'appsscript');
+    const curManifest = curManifestFile ? JSON.parse(curManifestFile.source) : {};
+    const newManifest = JSON.parse(remote.manifest);
+    const added = (newManifest.oauthScopes || []).filter(sc => (curManifest.oauthScopes || []).indexOf(sc) < 0);
+    if (added.length) {
+      return { ok: true, needsAuth: true, version: remote.version,
+        error: 'This update needs new Google permissions, so the Sheet owner must install it once by hand (INSTALL.md → Updating the script).' };
+    }
+    if (curManifest.timeZone) newManifest.timeZone = curManifest.timeZone;   // keep the household's time zone
+    const codeName = (files.find(f => f.type === 'SERVER_JS' && /SCRIPT_VERSION/.test(f.source || '')) || { name: 'Code' }).name;
+    const keep = files.filter(f => f.name !== codeName && f.name !== 'appsscript');
+    keep.push({ name: codeName, type: 'SERVER_JS', source: remote.src });
+    keep.push({ name: 'appsscript', type: 'JSON', source: JSON.stringify(newManifest, null, 2) });
+    scriptApi_('put', '/content', { files: keep });
+    const ver = scriptApi_('post', '/versions', { description: 'Receipt Logger v' + remote.version });
+    const m = /\/macros\/s\/([^/]+)\/exec/.exec(webappUrl_());
+    if (!m) throw new Error('Could not find this web app\'s deployment');
+    scriptApi_('put', '/deployments/' + m[1], { deploymentConfig: {
+      scriptId: ScriptApp.getScriptId(), versionNumber: ver.versionNumber, manifestFileName: 'appsscript',
+      description: 'Receipt Logger v' + remote.version } });
+    return { ok: true, updated: true, from: SCRIPT_VERSION, to: remote.version };
+  } catch (e) {
+    if (e.message === 'API_DISABLED') {
+      return { ok: true, apiDisabled: true, error: 'The Sheet owner needs to turn on "Google Apps Script API" once at https://script.google.com/home/usersettings, then try again.' };
+    }
+    if (e.message === 'NEEDS_AUTH') {
+      return { ok: true, needsAuth: true, error: 'Google refused the update (' + (e.detail || 'permission') + '). The Sheet owner must install this update once by hand.' };
+    }
+    throw e;
+  }
 }
 
 /* ───────────────────────────── Config ───────────────────────────── */
@@ -883,6 +1210,7 @@ function ensureStructure_() {
       sh.getRange(1, 1).setNote('Bank account or card name as people should see it. Rows starting with "e.g." are ignored.');
       sh.getRange(1, 2).setNote('Last 4 digits of the card/account. Lets Claude pick the account from a receipt.');
     }
+    if (name === 'Users') ensureAdmin_(sh);
     if (isNew && name === 'Users') {
       sh.getRange(1, 1).setNote('Managed by Receipt Logger → Add user / Deactivate user. Tokens are like passwords.');
     }

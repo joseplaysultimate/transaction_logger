@@ -10,6 +10,7 @@ An iPhone web app for logging real estate receipts and notes into a Google Sheet
 - 💳 Accounts matched from the card's last 4 digits on the receipt
 - 👥 Shared payee/payer list, most recent first, with a "Did you mean…?" typo guard
 - 📴 Works offline: drafts and unsent entries are kept on the phone and sync later
+- 🏠 Manage properties, accounts, categories and users from the app; **Generate report & email** for Volant; one-tap **Update & deploy**
 - 🔑 Each person signs in with a personal invite link; access can be turned off any time
 - 🗂️ Every household runs its own copy: its own Sheet, Drive folder, API key and users
 
