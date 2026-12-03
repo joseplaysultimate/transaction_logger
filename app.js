@@ -122,7 +122,7 @@ const idb = (() => {
 /* ═════════════ State ═════════════ */
 const state = {
   settings: LS.get('txl.settings', null), // {url, token}
-  config: LS.get('txl.config', null),     // {properties, accounts, reasons, contacts, user}
+  config: LS.get('txl.config', null),     // {properties, categories, accounts, contacts, user}
   configAt: LS.get('txl.configAt', null),
   image: null,     // {dataUrl, b64, mime}
   note: '',
@@ -168,7 +168,7 @@ async function api(method, payload, settings = state.settings) {
 async function loadConfig(settings = state.settings) {
   const d = await api('GET', null, settings);
   const cfg = {
-    properties: d.properties || [], accounts: d.accounts || [], reasons: d.reasons || [],
+    properties: d.properties || [], categories: d.categories || [], accounts: d.accounts || [],
     contacts: d.contacts || [], user: d.user || '',
   };
   return cfg;
@@ -424,13 +424,16 @@ async function saveDraft() {
 }
 
 /* ═════════════ Review ═════════════ */
-const ORDER = ['type', 'amount', 'when', 'property', 'unit', 'payee', 'payer', 'account', 'reason', 'other_people'];
+const ORDER = ['type', 'amount', 'when', 'property', 'unit', 'category', 'payee', 'payer', 'account', 'details', 'other_people'];
 const LABEL = {
-  type: 'Type', amount: 'Amount', when: 'Date & time', property: 'Property', unit: 'Unit', payee: 'Payee',
-  payer: 'Payer', account: 'Account', reason: 'Reason', other_people: 'Other people',
+  type: 'Type', amount: 'Amount', when: 'Date & time', property: 'Property', unit: 'Unit', category: 'Category',
+  payee: 'Payee', payer: 'Payer', account: 'Account', details: 'Details', other_people: 'Other people',
 };
+const RECEIPT_RULE_GROUPS = ['Repairs', 'Cleaning and Maintenance', 'CapEx'];
+const volantOf = (c) => { const s = String(c || ''); const i = s.indexOf(': '); return i < 0 ? s : s.slice(0, i); };
+const detailOf = (c) => { const s = String(c || ''); const i = s.indexOf(': '); return i < 0 ? s : s.slice(i + 2); };
 
-const cfg = () => state.config || { properties: [], accounts: [], reasons: [], contacts: [] };
+const cfg = () => ({ properties: [], categories: [], accounts: [], contacts: [], ...(state.config || {}) });
 const contactNames = () => cfg().contacts.map((c) => c.name);
 const findProp = (name) => cfg().properties.find((p) => norm(p.name) === norm(name));
 
@@ -439,7 +442,7 @@ function startReview(fields) {
     date: fields.date || todayStr(), time: fields.time || nowStr(),
     type: fields.type || null, amount: fields.amount ?? null, property: fields.property || null,
     unit: fields.unit ?? null, payee: fields.payee || null, payer: fields.payer || null,
-    reason: fields.reason || null, account: fields.account || null,
+    category: fields.category || null, details: fields.details || null, account: fields.account || null,
     other_people: Array.isArray(fields.other_people) ? fields.other_people : [],
   };
   if (f.property && !findProp(f.property)) f.property = null;
@@ -479,7 +482,7 @@ function hasValue(k) {
 
 function isRequired(k) {
   const t = state.fields.type;
-  return ['type', 'amount', 'when', 'property'].includes(k) ||
+  return ['type', 'amount', 'when', 'property', 'category'].includes(k) ||
     (k === 'payee' && t === 'Expense') || (k === 'payer' && t === 'Income');
 }
 
@@ -490,6 +493,7 @@ function display(k) {
     case 'when': return `${f.date} ${f.time}`;
     case 'unit': return f.unit === 'None' ? 'Whole property' : `Unit ${f.unit}`;
     case 'other_people': return f.other_people.join(', ');
+    case 'account': { const a = cfg().accounts.find((x) => x.name === f.account); return a && a.last4 ? `${a.name} ••${a.last4}` : String(f.account); }
     default: return String(f[k]);
   }
 }
@@ -556,6 +560,7 @@ function buildCard(k) {
       return cardShell(k, el('div', { class: 'opts two' },
         ['Expense', 'Income'].map((t) => opt(t, f.type === t, () => {
           f.type = t;
+          if (f.category && !categoryAllowed(f.category)) { f.category = null; state.open.add('category'); }
           const need = t === 'Expense' ? 'payee' : 'payer';
           if (!hasValue(need)) state.open.add(need);
           rerender();
@@ -588,6 +593,7 @@ function buildCard(k) {
           f.property = p.name;
           f.unit = p.totalUnits <= 1 ? 'None' : null;
           if (p.totalUnits > 1) state.open.add('unit');
+          if (f.category && !categoryAllowed(f.category)) { f.category = null; state.open.add('category'); }
         }
         rerender();
       }))));
@@ -620,9 +626,24 @@ function buildCard(k) {
           nums.map((n) => opt(String(n), f.unit === n, () => { f.unit = n; rerender(); })))));
     }
 
-    case 'account':
-    case 'reason':
-      return cardShell(k, listPicker(k, k === 'account' ? cfg().accounts : cfg().reasons));
+    case 'category':
+      return cardShell(k, categoryPicker());
+
+    case 'account': {
+      const accts = cfg().accounts;
+      if (!accts.length) return cardShell(k, el('p', { class: 'muted' }, 'No accounts yet. Add them in the Sheet’s Accounts tab.'));
+      return cardShell(k, el('div', { class: 'opts' },
+        accts.map((a) => opt(a.last4 ? `${a.name} ••${a.last4}` : a.name, f.account === a.name, () => { f.account = a.name; rerender(); })),
+        f.account ? opt('Clear', false, () => { f.account = null; rerender(); }) : null));
+    }
+
+    case 'details':
+      return cardShell(k, el('input', {
+        type: 'text', placeholder: 'e.g. Replaced kitchen faucet', autocapitalize: 'sentences', maxlength: 200,
+        value: f.details || '',
+        oninput: (e) => { f.details = e.target.value.trim() || null; },
+        onblur: () => rerender(),
+      }));
 
     case 'payee':
     case 'payer':
@@ -634,27 +655,59 @@ function buildCard(k) {
   return el('div');
 }
 
-function listPicker(k, list) {
+function currentSchedule() {
+  const p = state.fields.property && findProp(state.fields.property);
+  return p ? (p.kind || 'Rental') : null;
+}
+
+function categoryAllowed(name) {
   const f = state.fields;
+  const sched = currentSchedule();
+  return cfg().categories.some((c) => c.name === name && (!sched || c.schedule === sched) && (!f.type || c.type === f.type));
+}
+
+/** Searchable category picker grouped by Volant category; only valid choices, no free text. */
+function categoryPicker() {
+  const f = state.fields;
+  const sched = currentSchedule();
+  if (!f.type) return el('p', { class: 'muted' }, 'Choose Expense or Income first.');
+  if (!sched) return el('p', { class: 'muted' }, 'Choose a property first.');
+  const all = cfg().categories.filter((c) => c.schedule === sched && c.type === f.type);
+  if (!all.length) return el('p', { class: 'muted' }, 'No categories yet. Run Receipt Logger → Set up / Repair in the Sheet.');
+
   const wrap = el('div');
-  const isCustom = f[k] && !list.some((v) => v === f[k]);
-  const grid = el('div', { class: 'opts' },
-    list.map((v) => opt(v, f[k] === v, () => { f[k] = v; rerender(); })),
-    isCustom ? opt(f[k], true, () => {}) : null,
-    opt('Custom…', false, () => { form.hidden = false; form.querySelector('input').focus(); }, 'new'),
-    f[k] ? opt('Clear', false, () => { f[k] = null; rerender(); }) : null);
-  const input = el('input', { type: 'text', placeholder: `Type a ${LABEL[k].toLowerCase()}`, autocapitalize: 'words' });
-  const apply = () => {
-    const v = cleanName(input.value);
-    if (!v) return;
-    const m = matchName(v, list);
-    f[k] = m.exact || v;
-    if (m.close && !m.exact && confirm(`Did you mean "${m.close}"?`)) f[k] = m.close;
-    rerender();
+  if (f.category) {
+    wrap.append(el('div', { class: 'selected-list' },
+      el('button', { class: 'chip', onclick: () => { f.category = null; rerender(); } }, `${f.category}  ✕`)));
+    if (f.amount >= 2500 && RECEIPT_RULE_GROUPS.includes(volantOf(f.category)) && !state.image) {
+      wrap.append(el('div', { class: 'suggest' }, el('p', {}, 'Volant asks for the receipt or invoice for repairs, maintenance and improvements of $2,500 or more. Consider attaching a photo.')));
+    }
+  }
+  const search = el('input', { type: 'search', class: 'search', placeholder: 'Search categories', autocomplete: 'off' });
+  const list = el('div');
+  const render = () => {
+    const q = norm(search.value);
+    const hits = q ? all.filter((c) => norm(c.name).includes(q)) : all;
+    const groups = [];
+    for (const c of hits) {
+      const g = volantOf(c.name);
+      let grp = groups.find((x) => x.name === g);
+      if (!grp) { grp = { name: g, items: [] }; groups.push(grp); }
+      grp.items.push(c);
+    }
+    list.replaceChildren(...(groups.length ? groups.map((g) => el('div', { class: 'cat-group' },
+      el('div', { class: 'cat-head' }, g.name),
+      el('div', { class: 'opts' }, g.items.map((c) => opt(detailOf(c.name), f.category === c.name, () => { f.category = c.name; rerender(); })))))
+      : [el('p', { class: 'muted small' }, 'No match.')]));
   };
-  const form = el('div', { class: 'inline', hidden: true }, input, el('button', { class: 'btn primary', onclick: apply }, 'Set'));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
-  wrap.append(grid, form);
+  search.addEventListener('input', render);
+  render();
+  if (f.category) {
+    const body = el('div', { hidden: true }, search, list);
+    wrap.append(el('button', { class: 'btn ghost', onclick: (e) => { body.hidden = false; e.target.remove(); search.focus(); } }, 'Change'), body);
+  } else {
+    wrap.append(search, list);
+  }
   return wrap;
 }
 
@@ -794,7 +847,7 @@ async function saveRecord() {
   const rec = {
     clientId: state.clientId, date: f.date, time: f.time, type: f.type, amount: f.amount,
     property: f.property, unit: f.unit === null || f.unit === undefined ? 'None' : f.unit,
-    payee: f.payee || '', payer: f.payer || '', reason: f.reason || '', account: f.account || '',
+    payee: f.payee || '', payer: f.payer || '', category: f.category || '', details: f.details || '', account: f.account || '',
     other_people: f.other_people, raw_note: state.note || '',
     imageBase64: state.image ? state.image.b64 : null, imageMime: state.image ? state.image.mime : null,
   };

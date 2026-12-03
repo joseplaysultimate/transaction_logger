@@ -6,6 +6,8 @@ An iPhone web app for logging real estate receipts and notes into a Google Sheet
 
 - 📷 Take a photo, pick an existing one, or just type
 - 🏠 Properties with numbered units (or "None" for the whole property)
+- 🧾 Categories in Volant CPA's format (`Repairs: Plumbing Repairs`), with Volant Summary and Volant Export tabs ready for tax time
+- 💳 Accounts matched from the card's last 4 digits on the receipt
 - 👥 Shared payee/payer list, most recent first, with a "Did you mean…?" typo guard
 - 📴 Works offline: drafts and unsent entries are kept on the phone and sync later
 - 🔑 Each person signs in with a personal invite link; access can be turned off any time

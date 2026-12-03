@@ -27,12 +27,95 @@ const EXAMPLE_PREFIX = 'e.g.';
 
 const TABS = {
   Log: ['Timestamp', 'Date', 'Time', 'Type', 'Amount', 'Property', 'Unit', 'Payee', 'Payer',
-        'Reason', 'Other_People', 'Account', 'Receipt_URL', 'Raw_Note', 'Logged_By', 'Client_ID'],
-  Properties: ['Nickname', 'Property', 'Units'],
-  Lists: ['Accounts', 'Reasons'],
+        'Category', 'Volant_Category', 'Details', 'Other_People', 'Account', 'Receipt_URL',
+        'Raw_Note', 'Logged_By', 'Client_ID'],
+  Properties: ['Nickname', 'Property', 'Units', 'Type'],
+  Categories: ['Category', 'Type', 'Schedule'],
+  Accounts: ['Account', 'Last_4'],
   Contacts: ['Name', 'Last_Used', 'Use_Count'],
   Users: ['Name', 'Token', 'Active', 'Created'],
 };
+
+const OVERHEAD_NAME = 'Overhead';
+
+/**
+ * Default categories: "<Volant general category>: <detail>".
+ * Rental = Volant RRE (Schedule E) + CapEx; Business = Volant Schedule C.
+ * The text before the first ": " is what Volant's workbooks call the General Account.
+ */
+const DEFAULT_CATEGORIES_ = (function () {
+  const rows = [];
+  const add = (schedule, type, volant, details) =>
+    details.forEach(d => rows.push([volant + ': ' + d, type, schedule]));
+  const R = 'Rental', B = 'Business', I = 'Income', E = 'Expense';
+  add(R, I, 'Gross Rental Income', ['Rents', 'Section 8 Rents', 'Short Term Rents']);
+  add(R, I, 'Other Income', ['Application Fees', 'Late Fees', 'Pet Fees', 'Laundry', 'Storage', 'Parking',
+    'Tenant Pass-Throughs', 'Cleaning & Other Upsells', 'Insurance Proceeds', 'Misc Interest Received']);
+  add(R, E, 'Advertising', ['Advertising', 'Background & Credit Checks']);
+  add(R, E, 'Auto Expenses', ['Mileage']);
+  add(R, E, 'Travel', ['Travel']);
+  add(R, E, 'Cleaning and Maintenance', ['Cleaning & Janitorial', 'Painting', 'Pest', 'Pool & Spa', 'Snow Removal',
+    'Linens, Soaps, & Other Consumables']);
+  add(R, E, 'Repairs', ['Electrical Repairs', 'Plumbing Repairs', 'HVAC Repairs', 'Appliance Repairs', 'Roof Repairs',
+    'Door & Window Repairs', 'Security, Locks & Keys', 'Labor', 'Other Repairs']);
+  add(R, E, 'Gardening', ['Gardening & Landscaping']);
+  add(R, E, 'Supplies', ['R&M Supplies', 'Office Supplies']);
+  add(R, E, 'Lease Commissions', ['Leasing Commissions']);
+  add(R, E, 'Insurance', ['Rental Dwelling', 'Rental Condo', 'Flood', 'Hurricane', 'Earthquake', 'Liability', 'Umbrella']);
+  add(R, E, 'Legal and Other Professional Fees', ['Legal', 'Accounting', 'Court Fees', 'Eviction Fees', 'Inspections',
+    'Surveys', 'Appraisals']);
+  add(R, E, 'Management Fees', ['Property Management', 'Service Calls', 'Booking & Platform Fees', 'Fund Management']);
+  add(R, E, 'Mortgage Interest', ['Mortgage Interest']);
+  add(R, E, 'Other Interest', ['Other Interest', 'Security Deposit Interest']);
+  add(R, E, 'Mortgage Insurance Premiums', ['Private Mortgage Insurance (PMI)']);
+  add(R, E, 'Property Taxes', ['Property Taxes', 'Special Assessments']);
+  add(R, E, 'State Taxes (Franchise Tax and Gross Receipts Fees)', ['City, State, & Local Taxes',
+    'Short Term Occupancy Taxes', 'Tax Licenses & Registrations']);
+  add(R, E, 'Utilities', ['Gas', 'Electric', 'Gas & Electric', 'Garbage & Recycling', 'Telephone, Cable & Internet',
+    'Water & Sewer', 'Heating Oil']);
+  add(R, E, 'Association Dues', ['HOA Dues']);
+  add(R, E, 'Bank Charges', ['Bank Fees']);
+  add(R, E, 'Dues and Subscriptions', ['Software Subscriptions']);
+  add(R, E, 'Licenses and Permits', ['Licenses', 'R&M Permits & Inspections']);
+  add(R, E, 'Meals', ['Meals']);
+  add(R, E, 'Entertainment', ['Entertainment']);
+  add(R, E, 'Postage and Shipping', ['Postage']);
+  add(R, E, 'Professional Development Fees', ['Education']);
+  add(R, E, 'Other', ['Gifts', 'Rent Concessions', 'Other']);
+  add(R, E, 'CapEx', ['New Roof', 'New Acquisitions', 'New Appliances', 'New HVAC', 'New Flooring & Carpet',
+    'New Doors & Windows', 'New Landscaping', 'New Plumbing & Electrical', 'New Furniture & Equipment', 'Remodeling',
+    'Closing Costs', 'Loan Costs']);
+  add(B, I, 'Gross Revenue', ['Consulting Fees', 'Commissions Earned', 'Other Business Income']);
+  add(B, E, 'Advertising', ['Marketing & Ads', 'Website']);
+  add(B, E, 'Auto & Travel', ['Mileage', 'Fuel', 'Parking & Tolls']);
+  add(B, E, 'Maintenance', ['Equipment Maintenance']);
+  add(B, E, 'Commissions', ['Commissions Paid']);
+  add(B, E, 'Wages', ['Payroll']);
+  add(B, E, 'Contract Labor', ['Contractors & Virtual Assistants']);
+  add(B, E, 'Insurance', ['Business Liability', 'Errors & Omissions']);
+  add(B, E, 'Professional Fees', ['Legal', 'Accounting', 'Consulting']);
+  add(B, E, 'Management Fees', ['Management']);
+  add(B, E, 'Interest Exp', ['Business Loan Interest']);
+  add(B, E, 'Other Interest Exp', ['Credit Card Interest']);
+  add(B, E, 'Office Exp', ['Office Supplies', 'Software Subscriptions', 'Postage']);
+  add(B, E, 'Rent/Lease Exp', ['Office Rent', 'Equipment Lease']);
+  add(B, E, 'Travel', ['Airfare', 'Lodging', 'Ground Transportation']);
+  add(B, E, 'Meals', ['Business Meals']);
+  add(B, E, 'Entertainment', ['Entertainment']);
+  add(B, E, 'Repairs', ['Equipment Repairs']);
+  add(B, E, 'Supplies', ['Business Supplies']);
+  add(B, E, 'Taxes', ['Business Licenses & Taxes']);
+  add(B, E, 'Utilities', ['Phone', 'Internet', 'Electric']);
+  add(B, E, 'Other Expense', ['Bank Fees', 'Education', 'Dues & Memberships']);
+  return rows;
+})();
+
+/** "Repairs: Plumbing Repairs" → "Repairs" */
+function volantOf_(category) {
+  const s = String(category || '');
+  const i = s.indexOf(': ');
+  return i < 0 ? s.trim() : s.slice(0, i).trim();
+}
 
 /* ───────────────────────────── Menu ───────────────────────────── */
 
@@ -72,7 +155,7 @@ function menuSetup() {
   ui.alert('Set up complete',
     'Tabs and the "' + FOLDER_NAME + '" Drive folder are ready.\n\n' +
     'Next:\n' +
-    '1. Fill in the Properties and Lists tabs (replace the grey "e.g." rows).\n' +
+    '1. Fill in the Properties and Accounts tabs (replace the grey "e.g." rows). Categories are pre-filled.\n' +
     '2. Deploy → New deployment → Web app (Execute as: Me, Who has access: Anyone).\n' +
     '3. Receipt Logger → Add user, once per person.',
     ui.ButtonSet.OK);
@@ -246,18 +329,22 @@ function getConfig_() {
       name: String(isRealValue_(r[0]) ? r[0] : r[1]).trim(),
       address: isRealValue_(r[1]) ? String(r[1]).trim() : '',
       totalUnits: Math.max(0, parseInt(r[2], 10) || 0),
+      kind: /^business/i.test(String(r[3] || '').trim()) ? 'Business' : 'Rental',
     }));
 
-  const listSh = sheet_('Lists');
-  const header = listSh.getRange(1, 1, 1, listSh.getLastColumn()).getValues()[0];
-  const listRows = dataRows_(listSh);
-  const col = name => {
-    const i = header.indexOf(name);
-    if (i < 0) return [];
-    const seen = {};
-    return listRows.map(r => r[i]).filter(isRealValue_).map(v => String(v).trim())
-      .filter(v => (seen[norm_(v)] ? false : (seen[norm_(v)] = true)));
-  };
+  const seenCat = {};
+  const categories = dataRows_(sheet_('Categories'))
+    .filter(r => isRealValue_(r[0]))
+    .map(r => ({
+      name: String(r[0]).trim(),
+      type: /^income/i.test(String(r[1]).trim()) ? 'Income' : 'Expense',
+      schedule: /^business/i.test(String(r[2]).trim()) ? 'Business' : 'Rental',
+    }))
+    .filter(c => { const k = norm_(c.name) + '|' + c.schedule; return seenCat[k] ? false : (seenCat[k] = true); });
+
+  const accounts = dataRows_(sheet_('Accounts'))
+    .filter(r => isRealValue_(r[0]))
+    .map(r => ({ name: String(r[0]).trim(), last4: String(r[1] || '').replace(/\D/g, '').slice(-4) }));
 
   const contacts = dataRows_(sheet_('Contacts'))
     .filter(r => isRealValue_(r[0]))
@@ -268,7 +355,7 @@ function getConfig_() {
     }))
     .sort((a, b) => (b.lastUsed || '').localeCompare(a.lastUsed || '') || b.useCount - a.useCount);
 
-  return { properties: props, accounts: col('Accounts'), reasons: col('Reasons'), contacts: contacts };
+  return { properties: props, categories: categories, accounts: accounts, contacts: contacts };
 }
 
 /* ───────────────────────────── AI parsing ───────────────────────────── */
@@ -279,7 +366,7 @@ const PARSE_SCHEMA_ = (function () {
     type: 'object',
     additionalProperties: false,
     required: ['date', 'time', 'type', 'amount', 'property', 'unit', 'payee', 'payer',
-               'reason', 'other_people', 'account'],
+               'category', 'details', 'other_people', 'account'],
     properties: {
       date: { type: 'string', description: 'YYYY-MM-DD' },
       time: { type: 'string', description: 'HH:MM, 24-hour' },
@@ -289,7 +376,8 @@ const PARSE_SCHEMA_ = (function () {
       unit: { anyOf: [{ type: 'integer' }, { type: 'string', enum: ['None'] }, { type: 'null' }] },
       payee: str,
       payer: str,
-      reason: str,
+      category: str,
+      details: str,
       other_people: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] },
       account: str,
     },
@@ -315,7 +403,9 @@ function parse_(body) {
     '- property: must be EXACTLY one of the known property nicknames below, or null.',
     '- unit: an integer unit number within that property\'s unit count; "None" if the note clearly applies to the whole property; null if unknown.',
     '- payee: who received the money. payer: who paid. Prefer the exact spelling from the known contacts when it is the same person or business.',
-    '- reason / account: prefer EXACTLY one of the known values below; otherwise a short value, or null.',
+    '- category: EXACTLY one of the known categories below, from the schedule that matches the property (Rental or Business) and the type. null if unsure.',
+    '- details: a short plain description of what it was for, max 8 words, e.g. "Replaced kitchen faucet" or "March rent". null if unknown.',
+    '- account: EXACTLY one of the known account names. If the receipt shows a card or account ending (e.g. ****7373), pick the account with those last 4 digits. null if unknown.',
     '- other_people: other people involved (e.g. "lunch with Bob"), using known contact spellings; null if none.',
     '- Use null for anything missing or uncertain. Do not guess.',
     '',
@@ -323,8 +413,10 @@ function parse_(body) {
       'a note usually uses the nickname. Always answer with the NICKNAME: ' +
       (cfg.properties.map(p => '"' + p.name + '"' + (p.address ? ' (' + p.address + ')' : '') + ': ' + p.totalUnits)
         .join('; ') || '(none)'),
-    'Known accounts: ' + (cfg.accounts.join('; ') || '(none)'),
-    'Known reasons: ' + (cfg.reasons.join('; ') || '(none)'),
+    'Property schedules: ' + (cfg.properties.map(p => '"' + p.name + '" = ' + p.kind).join('; ') || '(none)'),
+    'Known accounts (name: last 4): ' + (cfg.accounts.map(a => a.name + (a.last4 ? ': ' + a.last4 : '')).join('; ') || '(none)'),
+    'Known Rental categories: ' + categoryList_(cfg, 'Rental'),
+    'Known Business categories: ' + categoryList_(cfg, 'Business'),
     'Known contacts: ' + (cfg.contacts.slice(0, 300).map(c => c.name).join('; ') || '(none)'),
   ].join('\n');
 
@@ -395,12 +487,34 @@ function cleanParsed_(p, cfg, today, now) {
   const names = cfg.contacts.map(c => c.name);
   out.payee = snap(p.payee, names);
   out.payer = snap(p.payer, names);
-  out.reason = snap(p.reason, cfg.reasons);
-  out.account = snap(p.account, cfg.accounts);
+  out.category = null;
+  if (p.category) {
+    const sched = prop ? prop.kind : null;
+    const c = cfg.categories.find(x => norm_(x.name) === norm_(p.category) &&
+      (!sched || x.schedule === sched) && (!out.type || x.type === out.type));
+    out.category = c ? c.name : null;
+  }
+  out.details = p.details ? cleanName_(p.details).slice(0, 120) : null;
+  out.account = findAccount_(cfg, p.account);
   out.other_people = Array.isArray(p.other_people) && p.other_people.length
     ? p.other_people.map(n => snap(n, names)).filter(Boolean) : null;
   if (out.other_people && !out.other_people.length) out.other_people = null;
   return out;
+}
+
+function categoryList_(cfg, schedule) {
+  const list = cfg.categories.filter(c => c.schedule === schedule);
+  return list.length ? list.map(c => c.name + ' [' + c.type + ']').join('; ') : '(none)';
+}
+
+/** Find an account by name, or by its last 4 digits. */
+function findAccount_(cfg, value) {
+  if (!value) return null;
+  const v = norm_(value);
+  const digits = String(value).replace(/\D/g, '');
+  const hit = cfg.accounts.find(a => norm_(a.name) === v) ||
+              (digits.length >= 4 ? cfg.accounts.find(a => a.last4 && a.last4 === digits.slice(-4)) : null);
+  return hit ? hit.name : null;
 }
 
 /** Find a property by nickname, or by its full name/address. */
@@ -452,6 +566,12 @@ function save_(r, user) {
     if (r.type === 'Income' && !payer) throw new Error('Payer is required for Income');
     const others = (r.other_people || []).map(canon).filter(Boolean);
 
+    const cat = cfg.categories.find(c => norm_(c.name) === norm_(r.category) && c.schedule === prop.kind);
+    if (!cat) throw new Error('Choose a category from the ' + prop.kind + ' list');
+    if (cat.type !== r.type) throw new Error('"' + cat.name + '" is an ' + cat.type + ' category');
+    const account = r.account ? findAccount_(cfg, r.account) : '';
+    if (r.account && !account) throw new Error('Unknown account: ' + r.account);
+
     // Receipt image
     let receiptUrl = '';
     if (r.imageBase64) {
@@ -464,8 +584,8 @@ function save_(r, user) {
     const row = [
       new Date(), dm[0],  // date string: Sheets parses it in the spreadsheet's own timezone
       String(r.time || ''), r.type, amount, prop.name, unit,
-      payee, payer, String(r.reason || ''), others.join(', '), String(r.account || ''),
-      receiptUrl, String(r.raw_note || ''), user, clientId,
+      payee, payer, cat.name, volantOf_(cat.name), cleanName_(r.details).slice(0, 200), others.join(', '),
+      account || '', receiptUrl, String(r.raw_note || ''), user, clientId,
     ];
     log.appendRow(row);
     const rowNum = log.getLastRow();
@@ -555,10 +675,78 @@ function migrateProperties_(sh) {
   setPropertyNotes_(sh);
 }
 
+/** Older Logs had "Reason"; rename to Category and add Volant_Category + Details after it. */
+function migrateLog_(sh) {
+  if (sh.getLastColumn() < 10) return;
+  const h = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+  const i = h.indexOf('Reason');
+  if (i < 0 || h.indexOf('Category') >= 0) return;
+  sh.getRange(1, i + 1).setValue('Category');
+  sh.insertColumnsAfter(i + 1, 2);
+  sh.getRange(1, i + 2, 1, 2).setValues([['Volant_Category', 'Details']]);
+  const n = sh.getLastRow() - 1;
+  if (n > 0) {
+    const cats = sh.getRange(2, i + 1, n, 1).getValues();
+    sh.getRange(2, i + 2, n, 1).setValues(cats.map(r => [volantOf_(r[0])]));
+  }
+}
+
+function setDropdown_(range, values) {
+  range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(values, true).setAllowInvalid(false).build());
+}
+
+/**
+ * "Volant Export": pick a year + property → rows in Volant's transaction-tab layout
+ *   (Posting Date | Details | Description | Amount | Nature of Transaction), ready to paste.
+ * "Volant Summary": totals by Volant category (rows) × property (columns) for a year.
+ */
+function ensureVolantTabs_() {
+  const ss = SpreadsheetApp.getActive();
+  const year = new Date().getFullYear();
+
+  let ex = ss.getSheetByName('Volant Export');
+  if (!ex) {
+    ex = ss.insertSheet('Volant Export');
+    ex.getRange('A1:A2').setValues([['Year'], ['Property']]).setFontWeight('bold');
+    ex.getRange('B1').setValue(year);
+    ex.getRange('B2').setValue(OVERHEAD_NAME);
+    ex.getRange('B1:B2').setBackground('#fff2a8');
+    ex.getRange('D1').setValue('Pick a year and property, then copy rows 5+ into the matching Property tab of Volant\'s workbook.')
+      .setFontStyle('italic').setFontColor('#5f6368');
+    ex.getRange('A4:H4').setValues([['Posting Date', 'Details', 'Description', 'Amount', 'Nature of Transaction',
+      'Category', 'Unit', 'Receipt']]).setFontWeight('bold').setBackground('#e8eaed');
+    ex.setFrozenRows(4);
+    // Log columns: B Date, D Type, E Amount, F Property, G Unit, H Payee, I Payer, J Category, K Volant, L Details, O Receipt
+    ex.getRange('A5').setFormula(
+      '=IFERROR(LET(f, FILTER(Log!A2:R, Log!F2:F=$B$2, YEAR(Log!B2:B)=$B$1),' +
+      ' SORT(HSTACK(CHOOSECOLS(f,2), IF(CHOOSECOLS(f,4)="Income","Credit","Debit"),' +
+      ' IF(CHOOSECOLS(f,4)="Income", CHOOSECOLS(f,9), CHOOSECOLS(f,8)) & IF(CHOOSECOLS(f,12)<>""," - "&CHOOSECOLS(f,12),""),' +
+      ' CHOOSECOLS(f,5), CHOOSECOLS(f,11), CHOOSECOLS(f,10), CHOOSECOLS(f,7), CHOOSECOLS(f,15)), 1, TRUE)), "No entries")');
+    ex.getRange('A5:A').setNumberFormat('yyyy-mm-dd');
+    ex.getRange('D5:D').setNumberFormat('$#,##0.00');
+  }
+  ex.getRange('B2').setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInRange(ss.getSheetByName('Properties').getRange('A2:A'), true).setAllowInvalid(true).build());
+
+  let sm = ss.getSheetByName('Volant Summary');
+  if (!sm) {
+    sm = ss.insertSheet('Volant Summary');
+    sm.getRange('A1').setValue('Year').setFontWeight('bold');
+    sm.getRange('B1').setValue(year);
+    sm.getRange('B1').setBackground('#fff2a8');
+    sm.getRange('D1').setValue('Totals by Volant category (rows) and property (columns). Matches the RRE / Schedule C summary tabs.')
+      .setFontStyle('italic').setFontColor('#5f6368');
+    sm.getRange('A3').setFormula(
+      '=IFERROR(QUERY(Log!A1:R, "select K, sum(E) where K is not null and K <> \'\' and year(B) = "&$B$1&" group by K pivot F label K \'Volant category\'", 1), "No entries for this year")');
+    sm.getRange('B4:Z').setNumberFormat('$#,##0.00');
+  }
+}
+
 function setPropertyNotes_(sh) {
   sh.getRange(1, 1).setNote('Short name people tap in the app and that the Log records, e.g. "Oak Plaza". Rows starting with "e.g." are ignored.');
   sh.getRange(1, 2).setNote('Full name or address, e.g. "1450 Oak St, Springfield". Helps match receipts that show the address.');
-  sh.getRange(1, 3).setNote('Total number of units (whole number). Use 1 (or blank) for a single-unit property.');
+  sh.getRange(1, 3).setNote('Total number of units (whole number). Use 1 (or blank) for a single-unit property, 0 for Overhead.');
+  sh.getRange(1, 4).setNote('Rental (Schedule E categories) or Business (Schedule C categories, e.g. Overhead).');
 }
 
 
@@ -570,6 +758,7 @@ function ensureStructure_() {
     if (!sh) sh = ss.insertSheet(name);
     const headers = TABS[name];
     if (name === 'Properties') migrateProperties_(sh);
+    if (name === 'Log') migrateLog_(sh);
     const current = sh.getRange(1, 1, 1, headers.length).getValues()[0];
     if (current.join('|') !== headers.join('|')) {
       sh.getRange(1, 1, 1, headers.length).setValues([headers]);
@@ -577,20 +766,39 @@ function ensureStructure_() {
     sh.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#e8eaed');
     sh.setFrozenRows(1);
     if (isNew && name === 'Properties') {
-      sh.getRange(2, 1, 1, 3).setValues([[EXAMPLE_PREFIX + ' Main St', EXAMPLE_PREFIX + ' 123 Main St, Springfield', 4]])
+      sh.getRange(2, 1, 1, 4).setValues([[EXAMPLE_PREFIX + ' Main St', EXAMPLE_PREFIX + ' 123 Main St, Springfield', 4, 'Rental']])
         .setFontColor('#9aa0a6').setFontStyle('italic');
-      setPropertyNotes_(sh);
     }
-    if (isNew && name === 'Lists') {
-      sh.getRange(2, 1, 1, 2).setValues([[EXAMPLE_PREFIX + ' Business Checking', EXAMPLE_PREFIX + ' Repairs']])
+    if (name === 'Properties') {
+      setPropertyNotes_(sh);
+      const rows = dataRows_(sh);
+      if (!rows.some(r => /^business/i.test(String(r[3] || '')))) {
+        sh.appendRow([OVERHEAD_NAME, 'Business overhead (Schedule C)', 0, 'Business']);
+      }
+      setDropdown_(sh.getRange(2, 4, sh.getMaxRows() - 1, 1), ['Rental', 'Business']);
+    }
+    if (name === 'Categories') {
+      if (!dataRows_(sh).some(r => String(r[0]).trim())) {
+        sh.getRange(2, 1, DEFAULT_CATEGORIES_.length, 3).setValues(DEFAULT_CATEGORIES_);
+      }
+      sh.getRange(1, 1).setNote('Format "<Volant category>: <detail>". The part before ": " is what Volant\'s workbooks call the General Account.');
+      sh.getRange(1, 2).setNote('Income or Expense.');
+      sh.getRange(1, 3).setNote('Rental (Schedule E + CapEx) or Business (Schedule C). Shown based on the property\'s Type.');
+      setDropdown_(sh.getRange(2, 2, sh.getMaxRows() - 1, 1), ['Income', 'Expense']);
+      setDropdown_(sh.getRange(2, 3, sh.getMaxRows() - 1, 1), ['Rental', 'Business']);
+    }
+    if (isNew && name === 'Accounts') {
+      sh.getRange(2, 1, 1, 2).setValues([[EXAMPLE_PREFIX + ' SW Business', '7373']])
         .setFontColor('#9aa0a6').setFontStyle('italic');
-      sh.getRange(1, 1).setNote('Bank accounts / cards. Columns can have different lengths. Rows starting with "e.g." are ignored.');
-      sh.getRange(1, 2).setNote('Categories for transactions, e.g. Repairs, Rent, Utilities, Meals.');
+      sh.getRange(2, 2, sh.getMaxRows() - 1, 1).setNumberFormat('@');
+      sh.getRange(1, 1).setNote('Bank account or card name as people should see it. Rows starting with "e.g." are ignored.');
+      sh.getRange(1, 2).setNote('Last 4 digits of the card/account. Lets Claude pick the account from a receipt.');
     }
     if (isNew && name === 'Users') {
       sh.getRange(1, 1).setNote('Managed by Receipt Logger → Add user / Deactivate user. Tokens are like passwords.');
     }
   });
+  ensureVolantTabs_();
   const def = ss.getSheetByName('Sheet1');
   if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
 }

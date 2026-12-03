@@ -69,7 +69,9 @@ This creates a Drive folder named **RealEstate_Receipts** for receipt images.
   - `Nickname`: the short name people tap in the app and that the Log records, e.g. "Oak Plaza".
   - `Property`: the full name or address, e.g. "1450 Oak St, Springfield". It helps Claude match receipts that show the address.
   - `Units`: the **total number of units** (use 1 for a single-family home).
-- **Lists** tab: `Accounts` (bank accounts or cards) and `Reasons` (Repairs, Rent, Utilities, Meals…). The columns can have different lengths.
+- **Properties** also gets an **Overhead** row automatically (Type = Business) for business costs that aren't tied to a property. Its entries use Volant's Schedule C categories; rental properties use Volant's rental (Schedule E) categories plus CapEx. You can add more Business rows (e.g. one per company).
+- **Accounts** tab: one row per bank account or card, with its **last 4 digits** (e.g. `SW Business` | `7373`). Claude uses the last 4 on a receipt to pick the account.
+- **Categories** tab: **pre-filled**. Each category is `<Volant category>: <detail>`, e.g. `Repairs: Plumbing Repairs`. The part before the colon is the General Account name in Volant's workbooks. You can add, rename or remove rows; keep that pattern so the Volant tabs keep working.
 - **Contacts** fills itself as you log payees and payers. You can pre-load names in the `Name` column.
 
 ### 5. Add users
@@ -92,6 +94,15 @@ Repeat for each person. Their name is recorded automatically in the Log's `Logge
 > Why the extra copy/paste step? iPhone keeps Safari and Home Screen apps separate, so the app can't carry over the invite by itself.
 
 ---
+
+## Sending numbers to Volant
+
+Two tabs in your Sheet do this for you. Neither needs editing; just change the yellow cells.
+
+- **Volant Summary:** set the **Year** in B1. It shows totals by Volant category (rows) and property (columns), matching the summary tabs of Volant's RRE and Schedule C workbooks.
+- **Volant Export:** set the **Year** (B1) and pick a **Property** (B2). Rows 5 and below list that property's transactions in Volant's layout: Posting Date, Details (Debit/Credit), Description, Amount, Nature of Transaction. Copy them into the matching Property tab of Volant's workbook. Category, Unit and Receipt link are included for reference.
+
+Volant asks for receipts or invoices for repairs, maintenance and improvements of **$2,500 or more**. The app reminds you to attach a photo for those.
 
 ## Updating the script
 
@@ -134,6 +145,7 @@ Treat invite links like passwords: anyone with one can add entries to your log.
 | "Anthropic API key not set" | Receipt Logger → Set up / Repair → paste the key. |
 | "AI service error…" | Check the API key, its billing, and the spending limit in the Anthropic Console. You can still tap **Fill in manually**. |
 | Code changes don't take effect | Publish a **new version** of the deployment (Part B, step 3 note). |
+| "Choose a category from the … list" | The category must match the property's Type (Rental or Business) and the transaction type. Pick it from the list in the app. |
 | New property doesn't appear | App → ⚙️ Settings → **Refresh lists**. |
 | App looks out of date | Close it fully and reopen it twice (updates download in the background). If that fails, delete it from the Home Screen and add it again; you'll need to paste the setup code again. |
 | Receipt link won't open for others | Receipt images are private to the Sheet owner. Share the RealEstate_Receipts folder in Drive if others need them. |
