@@ -35,6 +35,8 @@ You will need a Google account and an Anthropic API key (from [console.anthropic
 
 Anyone who opens that link gets their own private copy of the Sheet and its script. They never see your data.
 
+> **Only ever share the template's link, never your working Sheet's.** As a safety net, the script detects when it's running in a copy and automatically removes the inherited API key, user tokens, Drive folder link and Web App URL, so a copy can never spend your API credits. It can't remove copied *data* (transactions, properties), which is why the template should stay empty.
+
 > **Permissions note:** Google shows "Google hasn't verified this app" because it's your own script. Click **Advanced → Go to (project name) → Allow**. The script asks for: this spreadsheet, Google Drive (to save receipt images), external requests (to call Claude), and showing dialogs.
 
 ---
@@ -87,6 +89,13 @@ Repeat for each person. Their name is recorded automatically in the Log's `Logge
 > Why the extra copy/paste step? iPhone keeps Safari and Home Screen apps separate, so the app can't carry over the invite by itself.
 
 ---
+
+## Updating the script
+
+When a new version of `apps-script/Code.gs` is released:
+1. Sheet → **Extensions → Apps Script** → select all the code in `Code.gs`, delete it, and paste in the new version → 💾 **Save**.
+2. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.** The URL stays the same.
+3. Your API key, users and data are kept.
 
 ## Managing users
 

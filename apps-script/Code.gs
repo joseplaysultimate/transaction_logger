@@ -10,6 +10,11 @@
  *   RECEIPTS_FOLDER_ID  set by "Set up / Repair"
  *   WEBAPP_URL          set the first time you create an invite
  *   APP_URL             optional override of DEFAULT_APP_URL
+ *   SHEET_ID            the Sheet these settings belong to (copy protection)
+ *
+ * Copy protection: if this Sheet is copied, the copy notices that SHEET_ID doesn't
+ * match and wipes the inherited API key, Drive folder link, Web App URL and user
+ * tokens, so a copy can never spend the original owner's API credits.
  */
 
 // Shared phone app (GitHub Pages). Change if you host your own copy.
@@ -32,6 +37,7 @@ const TABS = {
 /* ───────────────────────────── Menu ───────────────────────────── */
 
 function onOpen() {
+  try { checkCopy_(); } catch (e) { /* never block the menu */ }
   SpreadsheetApp.getUi()
     .createMenu('Receipt Logger')
     .addItem('Set up / Repair', 'menuSetup')
@@ -46,6 +52,7 @@ function onOpen() {
 
 function menuSetup() {
   const ui = SpreadsheetApp.getUi();
+  checkCopy_();
   ensureStructure_();
   getReceiptsFolder_();
 
@@ -219,6 +226,7 @@ function json_(obj) {
 }
 
 function auth_(token) {
+  checkCopy_();
   token = String(token || '').trim();
   if (!token) throw new Error('Missing token');
   const sh = SpreadsheetApp.getActive().getSheetByName('Users');
@@ -284,6 +292,7 @@ const PARSE_SCHEMA_ = (function () {
 })();
 
 function parse_(body) {
+  checkCopy_();
   const key = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
   if (!key) throw new Error('Anthropic API key not set: run Receipt Logger → Set up');
   const cfg = getConfig_();
@@ -475,6 +484,37 @@ function upsertContacts_(names) {
     }
   });
   return map;
+}
+
+/* ───────────────────────────── Copy protection ───────────────────────────── */
+
+/**
+ * Script Properties travel with a copied Sheet. If SHEET_ID doesn't match this Sheet,
+ * this is a copy: remove everything that belongs to the original owner.
+ * Returns true if a copy was detected and cleaned.
+ */
+function checkCopy_() {
+  const props = PropertiesService.getScriptProperties();
+  const ss = SpreadsheetApp.getActive();
+  if (!ss) return false;
+  const here = ss.getId();
+  const owner = props.getProperty('SHEET_ID');
+  if (owner === here) return false;
+  if (!owner) {             // first run of this code in this Sheet: claim it
+    props.setProperty('SHEET_ID', here);
+    return false;
+  }
+  ['ANTHROPIC_API_KEY', 'RECEIPTS_FOLDER_ID', 'WEBAPP_URL'].forEach(k => props.deleteProperty(k));
+  props.setProperty('SHEET_ID', here);
+  const users = ss.getSheetByName('Users');
+  if (users && users.getLastRow() > 1) {
+    users.getRange(2, 1, users.getLastRow() - 1, Math.max(users.getLastColumn(), 1)).clearContent();
+  }
+  try {
+    ss.toast('This is a copy. Inherited API key, users and links were removed. Run Receipt Logger → Set up / Repair.',
+      'Receipt Logger', 15);
+  } catch (e) { /* no UI when called from the web app */ }
+  return true;
 }
 
 /* ───────────────────────────── Sheet helpers ───────────────────────────── */
