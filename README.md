@@ -40,3 +40,10 @@ iPhone app (GitHub Pages)  ──►  Your Google Apps Script  ──►  Google
 ## Privacy
 
 This repository contains only code. Your transactions, receipts, property list, API key and tokens live in your own Google account and on your phones, never here.
+
+## For the app owner: releasing changes
+
+- Changed `apps-script/Code.gs`? Raise `SCRIPT_VERSION` at the top of it, and `LATEST_SCRIPT_VERSION` at the top of `app.js`.
+- Does the phone app now *need* the new script (a new field or action)? Also raise `MIN_SCRIPT_VERSION` in `app.js`. Households on older scripts will see the update banner.
+- Changed any phone-app file? Raise `VERSION` in `sw.js` so phones download the update.
+

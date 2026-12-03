@@ -20,6 +20,10 @@
 // Shared phone app (GitHub Pages). Change if you host your own copy.
 const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/';
 
+// Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
+// MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
+const SCRIPT_VERSION = 6;
+
 const MODEL = 'claude-sonnet-5-5';
 const ANTHROPIC_VERSION = '2026-10-21';
 const FOLDER_NAME = 'RealEstate_Receipts';
@@ -310,9 +314,10 @@ function doGet(e) {
     cfg.user = user;
     cfg.setupComplete = cfg.properties.length > 0;
     cfg.ok = true;
+    cfg.scriptVersion = SCRIPT_VERSION;
     return json_(cfg);
   } catch (err) {
-    return json_({ ok: false, error: String(err.message || err) });
+    return json_({ ok: false, error: String(err.message || err), scriptVersion: SCRIPT_VERSION });
   }
 }
 
@@ -320,8 +325,8 @@ function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const user = auth_(body.token);
-    if (body.action === 'parse') return json_(Object.assign({ ok: true }, parse_(body)));
-    if (body.action === 'save') return json_(save_(body.record || {}, user));
+    if (body.action === 'parse') return json_(Object.assign({ ok: true, scriptVersion: SCRIPT_VERSION }, parse_(body)));
+    if (body.action === 'save') return json_(Object.assign({ scriptVersion: SCRIPT_VERSION }, save_(body.record || {}, user)));
     throw new Error('Unknown action');
   } catch (err) {
     return json_({ ok: false, error: String(err.message || err) });

@@ -118,6 +118,8 @@ When a new version of `apps-script/Code.gs` is released:
 2. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.** The URL stays the same.
 3. Your API key, users and data are kept.
 
+**How the app knows:** the script has a version number, shown in the app under ⚙️ Settings. If a household's script is older than the app needs, the app shows a red **"Sheet script needs updating"** banner. Processing and saving are paused, drafts still work, and nothing is lost. After updating, tap **Check again**. If the script works but a newer one exists, Settings shows "Update available".
+
 ## Managing users
 
 | Task | How |

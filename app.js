@@ -1,5 +1,11 @@
 'use strict';
 
+/* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
+   raise LATEST whenever a new Code.gs is published. */
+const MIN_SCRIPT_VERSION = 6;
+const LATEST_SCRIPT_VERSION = 6;
+const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
+
 /* ═════════════ Utilities ═════════════ */
 const $ = (id) => document.getElementById(id);
 
@@ -170,7 +176,7 @@ async function loadConfig(settings = state.settings) {
   const d = await api('GET', null, settings);
   const cfg = {
     properties: d.properties || [], categories: d.categories || [], accounts: d.accounts || [],
-    contacts: d.contacts || [], user: d.user || '',
+    contacts: d.contacts || [], user: d.user || '', scriptVersion: Number(d.scriptVersion) || 0,
   };
   return cfg;
 }
@@ -263,7 +269,22 @@ function openSettings() {
     $('signed-in').textContent = `Signed in as ${state.config.user || '?'}`;
     $('lists-updated').textContent = state.configAt
       ? `Lists last updated ${new Date(state.configAt).toLocaleString()}` : '';
+    const v = state.config.scriptVersion || 0;
+    $('script-version').textContent = scriptTooOld()
+      ? `Sheet script version ${v || 'unknown'}: too old (needs ${MIN_SCRIPT_VERSION}). Ask the Sheet owner to update it.`
+      : v < LATEST_SCRIPT_VERSION ? `Sheet script version ${v}. Update available (version ${LATEST_SCRIPT_VERSION}).`
+        : `Sheet script version ${v} (up to date).`;
   }
+}
+
+/** True when the connected Sheet's script is older than this app needs. */
+function scriptTooOld() {
+  return !!(state.config && (state.config.scriptVersion || 0) < MIN_SCRIPT_VERSION);
+}
+function blockIfTooOld() {
+  if (!scriptTooOld()) return false;
+  toast('The Sheet’s script needs updating before entries can be processed or saved. You can still save drafts.', 5000);
+  return true;
 }
 
 $('btn-paste-code').addEventListener('click', async () => {
@@ -338,11 +359,18 @@ async function updateCounts() {
 
 function renderHome() {
   $('onboard-card').hidden = !(state.config && state.config.properties.length === 0);
+  const old = scriptTooOld();
+  $('script-banner').hidden = !old;
+  if (old) {
+    $('script-banner-text').textContent = `This log's Google Sheet script is version ${state.config.scriptVersion || 'unknown'}, but this app needs version ${MIN_SCRIPT_VERSION} or newer. ` +
+      'Until the Sheet owner updates it, you can capture and save drafts, but not process or save entries.';
+  }
   $('offline-note').hidden = navigator.onLine;
   updateCounts();
 }
 
 $('btn-check-again').addEventListener('click', () => refreshConfig(false));
+$('btn-script-check').addEventListener('click', () => refreshConfig(false));
 $('btn-text').addEventListener('click', () => startContext(null));
 $('btn-drafts').addEventListener('click', () => openDrafts());
 $('btn-sync').addEventListener('click', () => syncQueue(true));
@@ -396,6 +424,7 @@ async function processEntry() {
   if (state.screen === 'context') state.note = $('note').value.trim();
   if (!state.image && !state.note) return toast('Add a photo or some details first');
   if (!state.settings) return openSettings();
+  if (blockIfTooOld()) return;
   show('loading');
   $('loading-text').textContent = state.image ? 'Reading receipt…' : 'Reading note…';
   try {
@@ -956,6 +985,7 @@ function bumpContacts(rec) {
 $('btn-save').addEventListener('click', () => saveRecord());
 
 async function saveRecord() {
+  if (blockIfTooOld()) return;
   const m = missingRequired();
   if (m.length) {
     m.forEach((k) => state.open.add(k));
@@ -1024,6 +1054,7 @@ function resetFlow() {
 /* ═════════════ Offline queue ═════════════ */
 async function syncQueue(manual) {
   if (state.syncing || !state.settings) return;
+  if (scriptTooOld()) { if (manual) blockIfTooOld(); return; }
   const items = await idb.all('queue');
   if (!items.length) { if (manual) toast('Nothing to send'); return; }
   state.syncing = true;

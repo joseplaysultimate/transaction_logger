@@ -50,6 +50,7 @@
         <hr>
         <p id="signed-in" class="strong"></p>
         <p id="lists-updated" class="muted small"></p>
+        <p id="script-version" class="muted small"></p>
         <div class="row">
           <button id="btn-refresh" class="btn secondary">Refresh lists</button>
           <button id="btn-disconnect" class="btn danger-outline">Disconnect</button>
@@ -74,6 +75,12 @@
 
     <!-- HOME -->
     <section id="screen-home" class="screen" hidden>
+      <div id="script-banner" class="card danger" hidden>
+        <h3>Sheet script needs updating</h3>
+        <p id="script-banner-text"></p>
+        <a id="script-banner-link" href="https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script" target="_blank" rel="noopener">How to update (for the Sheet owner)</a>
+        <button id="btn-script-check" class="btn secondary block" style="margin-top:10px">Check again</button>
+      </div>
       <div id="onboard-card" class="card warn" hidden>
         <h3>Add your properties</h3>
         <p>Your log is connected, but its <b>Properties</b> tab is empty. Open the Google Sheet, fill in the Properties and Accounts tabs, then check again.</p>
