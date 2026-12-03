@@ -603,7 +603,7 @@ function buildCard(k) {
         { key: 'address', label: 'Full name or address (optional)', placeholder: 'e.g. 1450 Oak St, Springfield' },
         { key: 'units', label: 'Number of units', type: 'number', value: '1' },
         { key: 'type', label: 'Type', choices: typeChoices(props.map((p) => p.kind)), value: 'Rental' },
-        { key: 'propertyType', label: 'Property type', choices: PROPERTY_TYPES },
+        { key: 'propertyType', label: 'Property type', choices: withUsed(PROPERTY_TYPES, props.map((p) => p.propertyType)) },
       ], (v) => {
         const m = matchName(v.name, props.map((p) => p.name));
         if (m.exact) return pick(findProp(m.exact));
@@ -732,7 +732,7 @@ function newForm(fields, onAdd, buttonLabel = 'Add') {
     if (fd.choices) {
       // a list to pick from, plus "Other…" for a user-defined value
       input = el('select', {}, ...fd.choices.map((c) => el('option', { value: c, selected: c === fd.value }, c)),
-        el('option', { value: '__other' }, 'Other…'));
+        el('option', { value: '__other' }, '+ Add new…'));
       const custom = el('input', { type: 'text', placeholder: `Type a ${fd.label.toLowerCase()}`, hidden: true });
       input.addEventListener('change', () => { custom.hidden = input.value !== '__other'; if (!custom.hidden) custom.focus(); });
       inputs[fd.key] = () => (input.value === '__other' ? custom.value : input.value);
@@ -759,6 +759,12 @@ function newForm(fields, onAdd, buttonLabel = 'Add') {
 
 const PROPERTY_TYPES = ['Single Family Residence', 'Multi-Family Residence', 'Condo / Townhouse',
   'Vacation/Short-Term Rental', 'Commercial', 'Land', 'Royalties', 'Other'];
+/** Defaults first, then every value already used in the Sheet (so additions persist). */
+function withUsed(defaults, used) {
+  const out = defaults.slice();
+  for (const v of used) if (v && !out.some((o) => norm(o) === norm(v))) out.push(v);
+  return out;
+}
 function typeChoices(existing) {
   const out = ['Rental', 'Business'];
   for (const t of existing) if (t && !out.includes(t)) out.push(t);

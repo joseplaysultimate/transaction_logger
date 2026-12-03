@@ -99,7 +99,7 @@ Repeat for each person. Their name is recorded automatically in the Log's `Logge
 
 ## Adding new values
 
-- **In the Sheet:** every dropdown also accepts a value you type yourself. Sheets shows a small warning triangle; that's expected.
+- **In the Sheet:** every dropdown also accepts a value you type yourself. Sheets shows a small warning triangle; that's expected. Once a value is used anywhere, it's added to that dropdown's choices automatically (a hidden `_Choices` tab keeps the lists; don't edit it).
 - **In the app:** Property, Unit, Category, Account, Payee and Payer each have **+ New** (Unit has **Other…**). Anything added this way is written to the Sheet when the entry is saved, including entries saved offline. Before adding, the app checks for a similar existing name to avoid duplicates.
 
 ## Sending numbers to Volant

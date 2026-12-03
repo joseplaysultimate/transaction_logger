@@ -746,9 +746,39 @@ function migrateLog_(sh) {
   }
 }
 
-function setDropdown_(range, values) {
+/**
+ * Dropdown choices live on a hidden "_Choices" tab, computed by formulas as
+ * defaults + every value already used in the Sheet. So anything a person adds
+ * (in the app or by typing in a cell) shows up in the dropdowns from then on,
+ * and survives code updates and Set up / Repair.
+ */
+function ensureChoices_() {
+  const ss = SpreadsheetApp.getActive();
+  let ch = ss.getSheetByName('_Choices');
+  if (!ch) ch = ss.insertSheet('_Choices');
+  const lit = arr => '{' + arr.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';') + '}';
+  const col = (defaults, ranges) =>
+    '=LET(v, VSTACK(' + lit(defaults) + ', ' + ranges.join(', ') + '), ' +
+    'UNIQUE(FILTER(v, LEN(TRIM(v)) > 0, LEFT(LOWER(v), 4) <> "e.g.")))';
+  ch.getRange('A1:D1').setValues([['Type', 'Property_Type', 'Category_Type', 'Schedule']]).setFontWeight('bold');
+  ch.getRange('A2').setFormula(col(['Rental', 'Business'], ['Properties!D2:D']));
+  ch.getRange('B2').setFormula(col(PROPERTY_TYPES, ['Properties!E2:E']));
+  ch.getRange('C2').setFormula(col(['Expense', 'Income'], ['Categories!B2:B']));
+  ch.getRange('D2').setFormula(col(['Rental', 'Business'], ['Properties!D2:D', 'Categories!C2:C']));
+  ch.getRange(1, 1).setNote('Managed by Receipt Logger. Dropdown choices = defaults + values already used. Do not edit.');
+  ch.hideSheet();
+
+  const props = ss.getSheetByName('Properties'), cats = ss.getSheetByName('Categories');
+  const rows = sh => Math.max(sh.getMaxRows() - 1, 1);
+  setRangeDropdown_(props.getRange(2, 4, rows(props), 1), ch.getRange('A2:A'));
+  setRangeDropdown_(props.getRange(2, 5, rows(props), 1), ch.getRange('B2:B'));
+  setRangeDropdown_(cats.getRange(2, 2, rows(cats), 1), ch.getRange('C2:C'));
+  setRangeDropdown_(cats.getRange(2, 3, rows(cats), 1), ch.getRange('D2:D'));
+}
+
+function setRangeDropdown_(range, source) {
   // setAllowInvalid(true) = 'show a warning' instead of rejecting, so people can type their own values.
-  range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(values, true).setAllowInvalid(true).build());
+  range.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(source, true).setAllowInvalid(true).build());
 }
 
 /**
@@ -832,8 +862,6 @@ function ensureStructure_() {
       if (!rows.some(r => /^business/i.test(String(r[3] || '')))) {
         sh.appendRow([OVERHEAD_NAME, 'Business overhead (Schedule C)', 0, 'Business', '']);
       }
-      setDropdown_(sh.getRange(2, 4, sh.getMaxRows() - 1, 1), ['Rental', 'Business']);
-      setDropdown_(sh.getRange(2, 5, sh.getMaxRows() - 1, 1), PROPERTY_TYPES);
     }
     if (name === 'Categories') {
       if (!dataRows_(sh).some(r => String(r[0]).trim())) {
@@ -842,8 +870,6 @@ function ensureStructure_() {
       sh.getRange(1, 1).setNote('Format "<Volant category>: <detail>". The part before ": " is what Volant\'s workbooks call the General Account.');
       sh.getRange(1, 2).setNote('Income or Expense.');
       sh.getRange(1, 3).setNote('Rental (Schedule E + CapEx) or Business (Schedule C). Shown based on the property\'s Type.');
-      setDropdown_(sh.getRange(2, 2, sh.getMaxRows() - 1, 1), ['Income', 'Expense']);
-      setDropdown_(sh.getRange(2, 3, sh.getMaxRows() - 1, 1), ['Rental', 'Business']);
     }
     if (isNew && name === 'Accounts') {
       sh.getRange(2, 1, 1, 2).setValues([[EXAMPLE_PREFIX + ' SW Business', '7373']])
@@ -856,6 +882,7 @@ function ensureStructure_() {
       sh.getRange(1, 1).setNote('Managed by Receipt Logger → Add user / Deactivate user. Tokens are like passwords.');
     }
   });
+  ensureChoices_();
   ensureVolantTabs_();
   const def = ss.getSheetByName('Sheet1');
   if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
