@@ -90,7 +90,7 @@ Repeat for each person. Their name is recorded automatically in the Log's `Logge
 1. Open the invite link on the iPhone in **Safari** (scan the QR code, or tap the link in a message).
    - If it opens in another app's browser, choose **Open in Safari**.
 2. Tap **1. Copy setup code**.
-3. Tap the **Share** button → **Add to Home Screen** → **Add**.
+3. Tap **Share** (square with an up arrow). On newer iPhones, first tap the **≡** or **•••** button next to the address bar, then **Share**. Scroll down → **Add to Home Screen** → **Add**.
 4. Open **Tx Logger** from the Home Screen → tap **Paste** → **Connect**.
 
 > Why the extra copy/paste step? iPhone keeps Safari and Home Screen apps separate, so the app can't carry over the invite by itself.
