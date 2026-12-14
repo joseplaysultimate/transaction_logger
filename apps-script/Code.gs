@@ -22,7 +22,7 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 9;
+const SCRIPT_VERSION = 10;
 
 // Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
 const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
@@ -733,10 +733,10 @@ function update_(force) {
     return { ok: true, updated: true, from: SCRIPT_VERSION, to: remote.version };
   } catch (e) {
     if (e.message === 'API_DISABLED') {
-      return { ok: true, apiDisabled: true, error: 'The Sheet owner needs to turn on "Google Apps Script API" once at https://script.google.com/home/usersettings, then try again.' };
+      return { ok: true, apiDisabled: true, detail: e.detail || '', error: 'The Sheet owner needs to turn on "Google Apps Script API" once at https://script.google.com/home/usersettings, then try again.' };
     }
     if (e.message === 'NEEDS_AUTH') {
-      return { ok: true, needsAuth: true, error: 'Google refused the update (' + (e.detail || 'permission') + '). The Sheet owner must install this update once by hand.' };
+      return { ok: true, needsAuth: true, detail: e.detail || '', error: 'Google refused the update (' + (e.detail || 'permission') + '). The Sheet owner must install this update once by hand.' };
     }
     throw e;
   }

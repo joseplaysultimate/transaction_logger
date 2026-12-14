@@ -3,7 +3,7 @@
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
 const MIN_SCRIPT_VERSION = 9;
-const LATEST_SCRIPT_VERSION = 9;
+const LATEST_SCRIPT_VERSION = 10;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
@@ -1729,7 +1729,9 @@ function renderManageUpdate(result) {
   if (result) body.append(result);
   const run = async (force) => {
     if (!confirm(force ? 'Reinstall the latest version now?' : `Update this log to version ${latest}?`)) return;
-    const status = el('div', { class: 'status' }, 'Downloading and installing…');
+    // Clear any earlier result card so a retry is unambiguous.
+    body.querySelectorAll('.card.warn, .status').forEach((n) => n.remove());
+    const status = el('div', { class: 'status' }, 'Downloading and installing… (about 15 seconds)');
     body.append(status);
     try {
       const d = await manageCall('update', { force });
@@ -1738,7 +1740,8 @@ function renderManageUpdate(result) {
         return renderManageUpdate(el('div', { class: 'card warn' }, el('h3', {}, 'One switch to turn on'),
           el('p', {}, 'The Sheet owner (the Google account that deployed the script) needs to turn on “Google Apps Script API” once.'),
           el('a', { class: 'btn primary block', href: GOOGLE_API_SETTINGS_URL, target: '_blank', rel: 'noopener', style: 'display:flex;align-items:center;justify-content:center;text-decoration:none' }, 'Open Google setting'),
-          el('p', { class: 'muted small' }, 'Switch “Google Apps Script API” to On, come back, and tap Update again.')));
+          el('p', { class: 'muted small' }, 'Switch “Google Apps Script API” to On, come back, and tap Update again. If it is already On, wait 2–3 minutes (Google takes a moment to apply it) and try again.'),
+          d.detail ? el('details', {}, el('summary', {}, 'Google’s message'), el('p', { class: 'small' }, d.detail)) : null));
       }
       if (d.needsAuth) {
         return renderManageUpdate(el('div', { class: 'card warn' }, el('h3', {}, 'Owner approval needed'), el('p', {}, d.error),
