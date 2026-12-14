@@ -107,7 +107,7 @@ Repeat for each person. Their name is recorded automatically in the Log's `Logge
 - **Business / Personal switch** (on the Details and Review screens): starts wherever your previous receipt left it.
   - **Business** uses Volant's categories and goes to Volant (Volant Summary, Volant Export and emailed reports). Home-office costs are Business.
   - **Personal** uses household budget categories (tagged `Personal` on the Categories tab, based on Monarch Money's defaults) and is never included in anything for Volant. Property defaults to the property whose Type is **Primary Residence**.
-- **Reimbursed by** (expenses only): set to **PadSplit** automatically for properties whose Property_Type is **Co-Living**. Change it to No or another payer, or add a new one.
+- **Reimbursed by** (expenses only): set to **Bank of America** automatically for properties whose Property_Type is **Co-Living**. Change it to No or another payer, or add a new one.
 - **🏠 → Reimbursements** lists what's still owed, with totals per payer. Admins tick items and tap **Mark as reimbursed**, which records the date.
 - The Log's last three columns are **Scope**, **Reimburse_From** and **Reimbursed_On**.
 

@@ -636,7 +636,7 @@ function report_(year, to) {
   return { ok: true, count: rows.length, to: to, year: year };
 }
 
-/* Reimbursements: entries paid by you that someone (e.g. PadSplit) owes back */
+/* Reimbursements: entries paid by you that someone (e.g. the Bank of America account) pays back */
 function reimbursements_() {
   const sh = sheet_('Log'), H = TABS.Log, ix = n => H.indexOf(n);
   const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();

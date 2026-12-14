@@ -963,7 +963,7 @@ function buildCard(k) {
     }
 
     case 'reimburse': {
-      const choices = withUsed(['PadSplit'], cfg().reimbursers || []);
+      const choices = withUsed([DEFAULT_REIMBURSER], cfg().reimbursers || []);
       const form = newForm([{ key: 'name', label: 'Who reimburses you?', placeholder: 'e.g. Employer', required: true }], (v) => {
         f.reimburse = cleanName(v.name); f.reimburseTouched = true; rerender();
       });
@@ -1001,12 +1001,13 @@ function primaryResidence() {
 }
 const isCoLiving = (p) => !!(p && /co-?living/i.test(p.propertyType || ''));
 
-/** Co-Living business expenses default to "Reimbursed by PadSplit" unless the user chose otherwise. */
+/** Co-Living business expenses default to "Reimbursed by Bank of America" unless the user chose otherwise. */
+const DEFAULT_REIMBURSER = 'Bank of America';
 function autoReimburse() {
   const f = state.fields;
   if (!f || f.reimburseTouched) return;
   const p = f.property && findProp(f.property);
-  f.reimburse = f.scope !== 'Personal' && f.type !== 'Income' && isCoLiving(p) ? 'PadSplit' : null;
+  f.reimburse = f.scope !== 'Personal' && f.type !== 'Income' && isCoLiving(p) ? DEFAULT_REIMBURSER : null;
 }
 
 function setScope(scope) {
@@ -1524,7 +1525,7 @@ function renderManage(view, arg) {
     menuItem('💳', 'Accounts', `${c.accounts.length} accounts`, () => renderManage('list', 'Accounts')),
     menuItem('🧾', 'Categories', `${c.categories.length} categories`, () => renderManage('list', 'Categories')),
     isAdmin() ? menuItem('👥', 'Users', 'Add people, invite links, roles', () => renderManage('users')) : null,
-    menuItem('💵', 'Reimbursements', 'What PadSplit and others owe you', () => renderManage('reimb')),
+    menuItem('💵', 'Reimbursements', 'Expenses waiting to be paid back', () => renderManage('reimb')),
     menuItem('📧', 'Reports', 'Email the Volant summary and CSVs', () => renderManage('reports')),
     isAdmin() ? menuItem('⬆️', 'Update & deploy', info && info.latestVersion > v
       ? `Version ${info.latestVersion} available (you have ${v})` : `Version ${v}${info && info.latestVersion ? ' · up to date' : ''}`, () => renderManage('update')) : null,

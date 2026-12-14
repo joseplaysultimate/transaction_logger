@@ -1,5 +1,5 @@
 // Bump VERSION whenever any app file changes so phones pick up the update.
-const VERSION = 'txl-v9';
+const VERSION = 'txl-v10';
 const SHELL = [
   './',
   'index.html',
