@@ -2,8 +2,8 @@
 
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
-const MIN_SCRIPT_VERSION = 6;
-const LATEST_SCRIPT_VERSION = 8;
+const MIN_SCRIPT_VERSION = 9;
+const LATEST_SCRIPT_VERSION = 9;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
@@ -364,7 +364,8 @@ function renderHome() {
   $('script-banner').hidden = !old;
   if (old) {
     $('script-banner-text').textContent = `This log's Google Sheet script is version ${state.config.scriptVersion || 'unknown'}, but this app needs version ${MIN_SCRIPT_VERSION} or newer. ` +
-      'Until the Sheet owner updates it, you can capture and save drafts, but not process or save entries.';
+      'Until it is updated, you can capture and save drafts, but not process or save entries. ' +
+      (isAdmin() && (state.config.scriptVersion || 0) >= 7 ? 'You are an Admin: tap 🏠 Properties, users & reports → Update & deploy.' : 'Ask the log\'s Admin to update it.');
   }
   $('offline-note').hidden = navigator.onLine;
   updateCounts();
@@ -645,6 +646,7 @@ function startContext(image, note = '', draftId = null) {
   else if (image) $('thumb').src = image.dataUrl;
   $('btn-rescan').hidden = !(image && !isPdf && scan.src);
   $('note').value = note;
+  $('context-scope').replaceChildren(scopeToggle());
   show('context');
   if (!image) setTimeout(() => $('note').focus(), 50);
 }
@@ -670,6 +672,7 @@ async function processEntry() {
       imageMime: state.image ? state.image.mime : null,
       today: todayStr(), now: nowStr(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      scope: state.scope,
     });
     startReview(d.fields || {});
   } catch (e) {
@@ -690,10 +693,10 @@ async function saveDraft() {
 }
 
 /* ═════════════ Review ═════════════ */
-const ORDER = ['type', 'amount', 'when', 'property', 'unit', 'category', 'payee', 'payer', 'account', 'details', 'other_people'];
+const ORDER = ['type', 'amount', 'when', 'property', 'unit', 'category', 'payee', 'payer', 'account', 'reimburse', 'details', 'other_people'];
 const LABEL = {
   type: 'Type', amount: 'Amount', when: 'Date & time', property: 'Property', unit: 'Unit', category: 'Category',
-  payee: 'Payee', payer: 'Payer', account: 'Account', details: 'Details', other_people: 'Other people',
+  payee: 'Payee', payer: 'Payer', account: 'Account', reimburse: 'Reimbursed by', details: 'Details', other_people: 'Other people',
 };
 const RECEIPT_RULE_GROUPS = ['Repairs', 'Cleaning and Maintenance', 'CapEx'];
 const volantOf = (c) => { const s = String(c || ''); const i = s.indexOf(': '); return i < 0 ? s : s.slice(0, i); };
@@ -710,17 +713,20 @@ function startReview(fields) {
     unit: fields.unit ?? null, payee: fields.payee || null, payer: fields.payer || null,
     category: fields.category || null, details: fields.details || null, account: fields.account || null,
     other_people: Array.isArray(fields.other_people) ? fields.other_people : [],
+    scope: state.scope, reimburse: null, reimburseTouched: false,
   };
   if (f.property && !findProp(f.property)) f.property = null;
+  if (f.scope === 'Personal' && !f.property && primaryResidence()) f.property = primaryResidence().name;
   const p = f.property && findProp(f.property);
   if (p && p.totalUnits <= 1) f.unit = 'None';
   state.fields = f;
+  autoReimburse();
   state.clientId = uuid();
   state.confirmedNew = new Set();
   state.newItems = {};
   state.open = new Set();
   for (const k of ORDER) {
-    if (k === 'other_people') continue; // optional; reachable from the summary
+    if (k === 'other_people' || k === 'reimburse') continue; // optional; reachable from the summary
     if (!hasValue(k)) state.open.add(k);
   }
   // Snap names to the existing spelling; names not in the contact list get a card to confirm or fix.
@@ -743,6 +749,7 @@ function hasValue(k) {
     case 'when': return !!(f.date && f.time);
     case 'amount': return typeof f.amount === 'number' && f.amount > 0;
     case 'other_people': return f.other_people.length > 0;
+    case 'reimburse': return f.type === 'Expense';   // shown (as "No" or a payer) for expenses only
     default: return f[k] !== null && f[k] !== undefined && f[k] !== '';
   }
 }
@@ -760,6 +767,7 @@ function display(k) {
     case 'when': return `${f.date} ${f.time}`;
     case 'unit': return f.unit === 'None' ? 'Whole property' : `Unit ${f.unit}`;
     case 'other_people': return f.other_people.join(', ');
+    case 'reimburse': return f.reimburse || 'No';
     case 'account': { const a = cfg().accounts.find((x) => x.name === f.account); return a && a.last4 ? `${a.name} ••${a.last4}` : String(f.account); }
     default: return String(f[k]);
   }
@@ -775,6 +783,7 @@ function updateSaveHint() {
 }
 
 function renderReview() {
+  $('review-scope').replaceChildren(scopeToggle());
   const sum = $('summary');
   sum.replaceChildren();
   for (const k of ORDER) {
@@ -791,7 +800,7 @@ function renderReview() {
     }, el('small', {}, 'Other people'), el('span', {}, '+ Add')));
   }
   const cards = $('cards');
-  cards.replaceChildren(...ORDER.filter((k) => state.open.has(k)).map(buildCard));
+  cards.replaceChildren(...ORDER.filter((k) => state.open.has(k) && (k !== 'reimburse' || state.fields.type === 'Expense')).map(buildCard));
   updateSaveHint();
 }
 
@@ -828,6 +837,7 @@ function buildCard(k) {
         ['Expense', 'Income'].map((t) => opt(t, f.type === t, () => {
           f.type = t;
           if (f.category && !categoryAllowed(f.category)) { f.category = null; state.open.add('category'); }
+          autoReimburse();
           const need = t === 'Expense' ? 'payee' : 'payer';
           if (!hasValue(need)) state.open.add(need);
           rerender();
@@ -860,6 +870,7 @@ function buildCard(k) {
           f.unit = p.totalUnits <= 1 ? 'None' : null;
           if (p.totalUnits > 1) state.open.add('unit');
           if (f.category && !categoryAllowed(f.category)) { f.category = null; state.open.add('category'); }
+          autoReimburse();
         }
         rerender();
       };
@@ -951,6 +962,19 @@ function buildCard(k) {
         form.el));
     }
 
+    case 'reimburse': {
+      const choices = withUsed(['PadSplit'], cfg().reimbursers || []);
+      const form = newForm([{ key: 'name', label: 'Who reimburses you?', placeholder: 'e.g. Employer', required: true }], (v) => {
+        f.reimburse = cleanName(v.name); f.reimburseTouched = true; rerender();
+      });
+      return cardShell(k, el('div', {},
+        el('div', { class: 'opts compact' },
+          opt('No', !f.reimburse, () => { f.reimburse = null; f.reimburseTouched = true; rerender(); }),
+          withUsed(choices, f.reimburse ? [f.reimburse] : []).map((c) => opt(c, f.reimburse === c, () => { f.reimburse = c; f.reimburseTouched = true; rerender(); })),
+          opt('+ New', false, () => form.open(), 'new')),
+        form.el));
+    }
+
     case 'details':
       return cardShell(k, el('input', {
         type: 'text', placeholder: 'e.g. Replaced kitchen faucet', autocapitalize: 'sentences', maxlength: 200,
@@ -969,18 +993,60 @@ function buildCard(k) {
   return el('div');
 }
 
+/* ═════════════ Business / Personal and reimbursement ═════════════ */
+state.scope = LS.get('txl.scope', 'Business');   // starts where the previous receipt left it
+
+function primaryResidence() {
+  return cfg().properties.find((p) => /primary|residence|personal|home/i.test(p.kind || '')) || null;
+}
+const isCoLiving = (p) => !!(p && /co-?living/i.test(p.propertyType || ''));
+
+/** Co-Living business expenses default to "Reimbursed by PadSplit" unless the user chose otherwise. */
+function autoReimburse() {
+  const f = state.fields;
+  if (!f || f.reimburseTouched) return;
+  const p = f.property && findProp(f.property);
+  f.reimburse = f.scope !== 'Personal' && f.type !== 'Income' && isCoLiving(p) ? 'PadSplit' : null;
+}
+
+function setScope(scope) {
+  state.scope = scope; LS.set('txl.scope', scope);
+  document.querySelectorAll('.scope-toggle button').forEach((b) => b.classList.toggle('on', b.dataset.scope === scope));
+  const f = state.fields;
+  if (!f || state.screen !== 'review') return;
+  f.scope = scope;
+  const home = primaryResidence();
+  if (scope === 'Personal' && home && (!f.property || !/primary|residence|personal|home/i.test((findProp(f.property) || {}).kind || ''))) {
+    f.property = home.name; f.unit = home.totalUnits <= 1 ? 'None' : null;
+  }
+  if (f.category && !categoryAllowed(f.category)) { f.category = null; state.open.add('category'); }
+  autoReimburse();
+  rerender();
+}
+
+function scopeToggle() {
+  return el('div', { class: 'scope-toggle', role: 'group', 'aria-label': 'Business or personal' },
+    ['Business', 'Personal'].map((s) => el('button', { class: state.scope === s ? 'on' : '', 'data-scope': s, onclick: () => setScope(s) }, s)));
+}
+
 function currentSchedule() {
   const p = state.fields.property && findProp(state.fields.property);
   return p ? (p.kind || 'Rental') : null;
 }
 
-/** Categories for the current property's Type (all categories if none are tagged with it) and transaction type. */
+/** Personal entries: "Personal" categories. Business: categories for the property's Type
+ *  (all business categories if none are tagged with it). Then filtered by Expense/Income. */
 function categoryPool() {
   const f = state.fields;
-  const sched = currentSchedule();
   const cats = cfg().categories;
-  const own = sched ? cats.filter((c) => c.schedule === sched) : cats;
-  const pool = own.length ? own : cats;
+  let pool;
+  if (f.scope === 'Personal') pool = cats.filter((c) => c.schedule === 'Personal');
+  else {
+    const biz = cats.filter((c) => c.schedule !== 'Personal');
+    const sched = currentSchedule();
+    const own = sched ? biz.filter((c) => c.schedule === sched) : biz;
+    pool = own.length ? own : biz;
+  }
   return pool.filter((c) => !f.type || c.type === f.type || (c.type !== 'Income' && c.type !== 'Expense'));
 }
 
@@ -1042,18 +1108,18 @@ function categoryPicker() {
   const f = state.fields;
   const sched = currentSchedule();
   if (!f.type) return el('p', { class: 'muted' }, 'Choose Expense or Income first.');
-  if (!sched) return el('p', { class: 'muted' }, 'Choose a property first.');
+  if (!sched && f.scope !== 'Personal') return el('p', { class: 'muted' }, 'Choose a property first.');
   const all = categoryPool();
   const groups0 = [...new Set(all.filter((c) => c.name.includes(': ')).map((c) => volantOf(c.name)))];
   const form = newForm([
-    { key: 'group', label: 'Volant category', choices: groups0.length ? groups0 : ['Other'] },
+    { key: 'group', label: f.scope === 'Personal' ? 'Main category' : 'Volant category', choices: groups0.length ? groups0 : ['Other'] },
     { key: 'detail', label: 'Detail', placeholder: 'e.g. Water Heater', required: true },
   ], (v) => {
     const name = v.group ? `${cleanName(v.group)}: ${cleanName(v.detail)}` : cleanName(v.detail);
     const m = matchName(name, all.map((c) => c.name));
     if (m.exact) { f.category = m.exact; return rerender(); }
     if (m.close && confirm(`“${m.close}” already exists. Use it instead?`)) { f.category = m.close; return rerender(); }
-    const c = { name, type: f.type, schedule: sched };
+    const c = { name, type: f.type, schedule: f.scope === 'Personal' ? 'Personal' : sched };
     state.config.categories.push(c);
     state.newItems.category = c;
     f.category = name;
@@ -1257,6 +1323,7 @@ async function saveRecord() {
     property: f.property, unit: f.unit === null || f.unit === undefined ? 'None' : f.unit,
     payee: f.payee || '', payer: f.payer || '', category: f.category || '', details: f.details || '', account: f.account || '',
     other_people: f.other_people, raw_note: state.note || '',
+    scope: f.scope || 'Business', reimburse_from: f.type === 'Expense' ? (f.reimburse || '') : '',
     new: {
       property: state.newItems.property && state.newItems.property.name === f.property ? state.newItems.property : null,
       category: state.newItems.category && state.newItems.category.name === f.category ? state.newItems.category : null,
@@ -1435,6 +1502,7 @@ function renderManage(view, arg) {
   if (view === 'list') return renderManageList(arg);
   if (view === 'users') return renderManageUsers();
   if (view === 'reports') return renderManageReports();
+  if (view === 'reimb') return renderManageReimb();
   if (view === 'update') return renderManageUpdate();
 
   const body = manageBody('Manage');
@@ -1456,6 +1524,7 @@ function renderManage(view, arg) {
     menuItem('💳', 'Accounts', `${c.accounts.length} accounts`, () => renderManage('list', 'Accounts')),
     menuItem('🧾', 'Categories', `${c.categories.length} categories`, () => renderManage('list', 'Categories')),
     isAdmin() ? menuItem('👥', 'Users', 'Add people, invite links, roles', () => renderManage('users')) : null,
+    menuItem('💵', 'Reimbursements', 'What PadSplit and others owe you', () => renderManage('reimb')),
     menuItem('📧', 'Reports', 'Email the Volant summary and CSVs', () => renderManage('reports')),
     isAdmin() ? menuItem('⬆️', 'Update & deploy', info && info.latestVersion > v
       ? `Version ${info.latestVersion} available (you have ${v})` : `Version ${v}${info && info.latestVersion ? ' · up to date' : ''}`, () => renderManage('update')) : null,
@@ -1589,6 +1658,61 @@ function renderManageReports() {
       el('label', { class: 'field' }, 'Tax year', year),
       el('label', { class: 'field' }, 'Send to', email)),
     send);
+}
+
+/* Reimbursements */
+async function renderManageReimb() {
+  const body = manageBody('Reimbursements');
+  body.append(el('div', { class: 'spinner' }));
+  let items;
+  try { items = (await manageCall('reimbursements')).items; } catch (e) {
+    body.replaceChildren(el('div', { class: 'card danger' }, el('p', {}, e instanceof NetError ? 'You are offline.' : e.message)));
+    return;
+  }
+  if (state.manage.view !== 'reimb') return;
+  drawReimb(items);
+}
+
+function drawReimb(items) {
+  const body = manageBody('Reimbursements');
+  if (!items.length) { body.append(el('p', { class: 'muted' }, 'Nothing is waiting to be reimbursed.')); return; }
+  const totals = {};
+  items.forEach((it) => { totals[it.from] = (totals[it.from] || 0) + it.amount; });
+  body.append(el('div', { class: 'card' }, el('h3', {}, 'Owed to you'),
+    ...Object.keys(totals).map((k) => el('p', {}, el('b', {}, k + ': '), money(totals[k]),
+      el('span', { class: 'muted small' }, ` (${items.filter((i) => i.from === k).length} entries)`)))));
+  const chosen = new Set();
+  const markBtn = el('button', { class: 'btn primary block', disabled: true }, 'Mark selected as reimbursed');
+  const date = el('input', { type: 'date', value: todayStr() });
+  const refreshBtn = () => { markBtn.disabled = !chosen.size; markBtn.textContent = chosen.size ? `Mark ${chosen.size} as reimbursed` : 'Mark selected as reimbursed'; };
+  if (isAdmin()) {
+    markBtn.onclick = async () => {
+      markBtn.disabled = true;
+      try {
+        const d = await manageCall('markReimbursed', { date: date.value, items: items.filter((it) => chosen.has(it.row)).map((it) => ({ row: it.row, clientId: it.clientId })) });
+        toast(`Marked ${d.marked} as reimbursed`); drawReimb(d.items);
+      } catch (e) { toast(e instanceof NetError ? 'You are offline.' : e.message, 5000); refreshBtn(); }
+    };
+    body.append(el('div', { class: 'card' }, el('label', { class: 'field' }, 'Reimbursed on', date), markBtn));
+  } else {
+    body.append(el('p', { class: 'muted small' }, 'Only an Admin can mark items as reimbursed.'));
+  }
+  for (const from of Object.keys(totals)) {
+    const mine = items.filter((i) => i.from === from);
+    body.append(el('div', { class: 'cat-head', style: 'margin-top:14px' }, from),
+      isAdmin() ? el('button', { class: 'crumb', onclick: () => { mine.forEach((i) => chosen.add(i.row)); draw(); } }, `Select all ${from}`) : null);
+    for (const it of mine) {
+      const box = el('input', { type: 'checkbox', class: 'reimb-check', checked: chosen.has(it.row), disabled: !isAdmin(),
+        onchange: (e) => { if (e.target.checked) chosen.add(it.row); else chosen.delete(it.row); refreshBtn(); } });
+      it._box = box;
+      body.append(el('label', { class: 'list-item reimb-item' }, box,
+        el('span', { class: 'menu-text' },
+          el('b', {}, `${money(it.amount)} · ${it.payee || it.category}`),
+          el('small', {}, [it.date, it.property + (it.unit && it.unit !== 'None' ? ` #${it.unit}` : ''), it.details || it.category].filter(Boolean).join(' · ')),
+          it.receipt ? el('a', { href: it.receipt, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() }, 'Receipt') : null)));
+    }
+  }
+  const draw = () => { items.forEach((i) => { if (i._box) i._box.checked = chosen.has(i.row); }); refreshBtn(); };
 }
 
 /* Update & deploy */

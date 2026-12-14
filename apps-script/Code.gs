@@ -22,7 +22,7 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 8;
+const SCRIPT_VERSION = 9;
 
 // Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
 const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
@@ -35,7 +35,7 @@ const EXAMPLE_PREFIX = 'e.g.';
 const TABS = {
   Log: ['Timestamp', 'Date', 'Time', 'Type', 'Amount', 'Property', 'Unit', 'Payee', 'Payer',
         'Category', 'Volant_Category', 'Details', 'Other_People', 'Account', 'Receipt_URL',
-        'Raw_Note', 'Logged_By', 'Client_ID'],
+        'Raw_Note', 'Logged_By', 'Client_ID', 'Scope', 'Reimburse_From', 'Reimbursed_On'],
   Properties: ['Nickname', 'Property', 'Units', 'Type', 'Property_Type'],
   Categories: ['Category', 'Type', 'Schedule'],
   Accounts: ['Account', 'Last_4'],
@@ -53,16 +53,47 @@ function canonType_(v, fallback) {
   if (!s) return fallback;
   if (/^rental$/i.test(s)) return 'Rental';
   if (/^business$/i.test(s)) return 'Business';
+  if (/^personal$/i.test(s)) return 'Personal';
   if (/^income$/i.test(s)) return 'Income';
   if (/^expense$/i.test(s)) return 'Expense';
   return s;
 }
 
-/** Categories for a property's Type; if none are tagged with that Type, all categories. */
-function categoriesFor_(cfg, kind) {
-  const own = cfg.categories.filter(c => c.schedule === kind);
-  return own.length ? own : cfg.categories;
+const PERSONAL = 'Personal';
+
+/** Business categories for a property's Type (all business categories if none are tagged with it);
+ *  Personal entries use the categories tagged "Personal". */
+function categoriesFor_(cfg, kind, scope) {
+  if (scope === PERSONAL) return cfg.categories.filter(c => c.schedule === PERSONAL);
+  const biz = cfg.categories.filter(c => c.schedule !== PERSONAL);
+  const own = biz.filter(c => c.schedule === kind);
+  return own.length ? own : biz;
 }
+
+const canonScope_ = v => (/^personal$/i.test(String(v || '').trim()) ? PERSONAL : 'Business');
+
+/** Personal budget categories (based on Monarch Money's defaults), "Main: Detail". */
+const DEFAULT_PERSONAL_CATEGORIES_ = (function () {
+  const rows = [];
+  const add = (type, main, details) => details.forEach(d => rows.push([main + ': ' + d, type, PERSONAL]));
+  add('Income', 'Income', ['Paychecks', 'Interest', 'Dividends', 'Refunds & Reimbursements', 'Other Income']);
+  add('Expense', 'Housing', ['Mortgage', 'Rent', 'HOA Dues', 'Home Insurance', 'Property Tax', 'Home Improvement', 'Home Maintenance']);
+  add('Expense', 'Bills & Utilities', ['Electric', 'Gas', 'Water & Sewer', 'Garbage', 'Internet & Cable', 'Phone', 'Subscriptions & Streaming']);
+  add('Expense', 'Food & Dining', ['Groceries', 'Restaurants & Bars', 'Coffee Shops', 'Fast Food', 'Alcohol']);
+  add('Expense', 'Auto & Transport', ['Car Payment', 'Gas & Fuel', 'Auto Insurance', 'Auto Maintenance', 'Parking & Tolls',
+    'Public Transit', 'Rideshare & Taxi', 'Registration & DMV']);
+  add('Expense', 'Health & Wellness', ['Doctor', 'Dentist', 'Vision', 'Pharmacy', 'Health Insurance', 'Fitness & Gym']);
+  add('Expense', 'Shopping', ['Clothing', 'Electronics', 'Household Supplies', 'Furniture & Housewares', 'Hobbies', 'General Shopping']);
+  add('Expense', 'Travel & Entertainment', ['Travel & Vacation', 'Hotels', 'Airfare', 'Entertainment & Recreation', 'Events & Tickets']);
+  add('Expense', 'Personal Care', ['Hair & Beauty', 'Laundry & Dry Cleaning']);
+  add('Expense', 'Children', ['Childcare', "Kids' Activities", 'School Supplies', 'Allowance']);
+  add('Expense', 'Pets', ['Pet Food & Supplies', 'Vet', 'Pet Grooming']);
+  add('Expense', 'Education', ['Tuition', 'Books & Supplies', 'Student Loans']);
+  add('Expense', 'Gifts & Donations', ['Gifts', 'Charity']);
+  add('Expense', 'Financial', ['Taxes', 'Financial & Legal Fees', 'Bank Fees', 'Life Insurance', 'Loan Payments', 'Cash & ATM']);
+  add('Expense', 'Other', ['Miscellaneous', 'Uncategorized']);
+  return rows;
+})();
 
 /** A category matches a transaction type if it is tagged with it, or tagged with something custom. */
 function typeMatches_(catType, txType) {
@@ -407,6 +438,8 @@ function manage_(body, who) {
       return withLock_(() => saveRow_(body.tab, body.row, body.key, body.values));
     case 'deleteRow': needAdmin(); return withLock_(() => deleteRow_(body.tab, body.row, body.key));
     case 'report': return report_(body.year, body.to);
+    case 'reimbursements': return reimbursements_();
+    case 'markReimbursed': needAdmin(); return withLock_(() => markReimbursed_(body.items || [], body.date));
   }
   throw new Error('Unknown manage operation');
 }
@@ -520,8 +553,9 @@ function report_(year, to) {
   const tz = ss.getSpreadsheetTimeZone();
   const H = TABS.Log, ix = name => H.indexOf(name);
   const fmtDate = v => (v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(v || '').slice(0, 10));
+  // Volant gets business only: Personal entries are left out of the report.
   const rows = dataRows_(sheet_('Log')).filter(r => String(r[ix('Client_ID')] || r[ix('Amount')]).trim() &&
-    parseInt(fmtDate(r[ix('Date')]).slice(0, 4), 10) === year);
+    parseInt(fmtDate(r[ix('Date')]).slice(0, 4), 10) === year && canonScope_(r[ix('Scope')]) !== PERSONAL);
   const cfg = getConfig_();
 
   // Totals: Volant category × property
@@ -600,6 +634,39 @@ function report_(year, to) {
     attachments: attachments,
   });
   return { ok: true, count: rows.length, to: to, year: year };
+}
+
+/* Reimbursements: entries paid by you that someone (e.g. PadSplit) owes back */
+function reimbursements_() {
+  const sh = sheet_('Log'), H = TABS.Log, ix = n => H.indexOf(n);
+  const tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
+  const n = sh.getLastRow() - 1;
+  if (n < 1) return { ok: true, items: [] };
+  const vals = sh.getRange(2, 1, n, H.length).getValues();
+  const items = [];
+  vals.forEach((r, i) => {
+    if (!cleanName_(r[ix('Reimburse_From')]) || String(r[ix('Reimbursed_On')]).trim()) return;
+    const d = r[ix('Date')];
+    items.push({ row: i + 2, clientId: String(r[ix('Client_ID')]), date: d instanceof Date ? Utilities.formatDate(d, tz, 'yyyy-MM-dd') : String(d).slice(0, 10),
+      from: cleanName_(r[ix('Reimburse_From')]), amount: Number(r[ix('Amount')]) || 0, property: String(r[ix('Property')]),
+      unit: String(r[ix('Unit')]), payee: String(r[ix('Payee')]), category: String(r[ix('Category')]), details: String(r[ix('Details')]),
+      receipt: String(r[ix('Receipt_URL')]) });
+  });
+  return { ok: true, items: items };
+}
+
+function markReimbursed_(items, date) {
+  const sh = sheet_('Log'), H = TABS.Log;
+  const idCol = H.indexOf('Client_ID') + 1, onCol = H.indexOf('Reimbursed_On') + 1;
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? String(date) : Utilities.formatDate(new Date(), SpreadsheetApp.getActive().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  let done = 0;
+  items.forEach(it => {
+    const row = Number(it.row);
+    if (row >= 2 && row <= sh.getLastRow() && String(sh.getRange(row, idCol).getValue()) === String(it.clientId)) {
+      sh.getRange(row, onCol).setValue(d).setNumberFormat('yyyy-mm-dd'); done++;
+    }
+  });
+  return Object.assign(reimbursements_(), { marked: done });
 }
 
 /* Self-update: fetch latest code from GitHub, install it, version it, move the deployment to it */
@@ -712,7 +779,16 @@ function getConfig_() {
     }))
     .sort((a, b) => (b.lastUsed || '').localeCompare(a.lastUsed || '') || b.useCount - a.useCount);
 
-  return { properties: props, categories: categories, accounts: accounts, contacts: contacts };
+  // Who has reimbursed before (for the app's list), most used first
+  const counts = {};
+  const logSh = sheet_('Log'), rfCol = TABS.Log.indexOf('Reimburse_From') + 1;
+  if (logSh.getLastRow() > 1 && logSh.getLastColumn() >= rfCol) {
+    logSh.getRange(2, rfCol, logSh.getLastRow() - 1, 1).getValues()
+      .forEach(r => { const v = cleanName_(r[0]); if (v) counts[v] = (counts[v] || 0) + 1; });
+  }
+  const reimbursers = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+
+  return { properties: props, categories: categories, accounts: accounts, contacts: contacts, reimbursers: reimbursers };
 }
 
 /* ───────────────────────────── AI parsing ───────────────────────────── */
@@ -750,7 +826,9 @@ function parse_(body) {
   const now = String(body.now || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'HH:mm'));
 
   const system = [
-    'You extract one real estate business transaction from a receipt photo and/or a short note.',
+    'You extract one transaction from a receipt photo, a PDF and/or a short note.',
+    'The user marked this as a ' + canonScope_(body.scope).toUpperCase() + ' transaction' +
+      (canonScope_(body.scope) === PERSONAL ? ' (household spending, not the real estate business).' : ' (real estate business).'),
     'Today is ' + today + ' and the current time is ' + now + '.',
     'Rules:',
     '- date: the transaction date as YYYY-MM-DD. Resolve relative dates ("yesterday") from today. If no date is given, use today.',
@@ -760,7 +838,9 @@ function parse_(body) {
     '- property: must be EXACTLY one of the known property nicknames below, or null.',
     '- unit: an integer unit number within that property\'s unit count; "None" if the note clearly applies to the whole property; null if unknown.',
     '- payee: who received the money. payer: who paid. Prefer the exact spelling from the known contacts when it is the same person or business.',
-    '- category: EXACTLY one of the known categories below, from the schedule that matches the property (Rental or Business) and the type. null if unsure.',
+    (canonScope_(body.scope) === PERSONAL
+      ? '- category: EXACTLY one of the known Personal categories below, matching the type. null if unsure.'
+      : '- category: EXACTLY one of the known categories below, from the list for the property\'s Type, matching the type. null if unsure.'),
     '- details: a short plain description of what it was for, max 8 words, e.g. "Replaced kitchen faucet" or "March rent". null if unknown.',
     '- account: EXACTLY one of the known account names. If the receipt shows a card or account ending (e.g. ****7373), pick the account with those last 4 digits. null if unknown.',
     '- other_people: other people involved (e.g. "lunch with Bob"), using known contact spellings; null if none.',
@@ -773,7 +853,7 @@ function parse_(body) {
     'Property schedules: ' + (cfg.properties.map(p => '"' + p.name + '" = ' + p.kind).join('; ') || '(none)'),
     'Known accounts (name: last 4): ' + (cfg.accounts.map(a => a.name + (a.last4 ? ': ' + a.last4 : '')).join('; ') || '(none)'),
     'Known categories by property Type (use the list for the property\'s Type; if a Type has no list, any category): ' +
-      categoryList_(cfg),
+      categoryList_({ categories: cfg.categories.filter(c => (c.schedule === PERSONAL) === (canonScope_(body.scope) === PERSONAL)) }),
     'Known contacts: ' + (cfg.contacts.slice(0, 300).map(c => c.name).join('; ') || '(none)'),
   ].join('\n');
 
@@ -822,11 +902,11 @@ function parse_(body) {
   } catch (err) {
     throw new Error('AI returned unreadable output. Fill in the fields manually.');
   }
-  return { fields: cleanParsed_(parsed, cfg, today, now) };
+  return { fields: cleanParsed_(parsed, cfg, today, now, canonScope_(body.scope)) };
 }
 
 /** Snap AI output to known values; anything that doesn't validate becomes null. */
-function cleanParsed_(p, cfg, today, now) {
+function cleanParsed_(p, cfg, today, now, scope) {
   const out = {};
   out.date = /^\d{4}-\d{2}-\d{2}$/.test(p.date || '') ? p.date : today;
   out.time = /^\d{1,2}:\d{2}$/.test(p.time || '') ? p.time : now;
@@ -850,7 +930,7 @@ function cleanParsed_(p, cfg, today, now) {
   out.payer = snap(p.payer, names);
   out.category = null;
   if (p.category) {
-    const pool = prop ? categoriesFor_(cfg, prop.kind) : cfg.categories;
+    const pool = scope === PERSONAL || prop ? categoriesFor_(cfg, prop ? prop.kind : '', scope) : cfg.categories.filter(c => c.schedule !== PERSONAL);
     const c = pool.find(x => norm_(x.name) === norm_(p.category) && typeMatches_(x.type, out.type));
     out.category = c ? c.name : null;
   }
@@ -933,8 +1013,10 @@ function save_(r, user) {
     if (r.type === 'Income' && !payer) throw new Error('Payer is required for Income');
     const others = (r.other_people || []).map(canon).filter(Boolean);
 
-    const cat = categoriesFor_(cfg, prop.kind).find(c => norm_(c.name) === norm_(r.category));
-    if (!cat) throw new Error('Choose a category from the ' + prop.kind + ' list, or add one with "+ New"');
+    const scope = canonScope_(r.scope);
+    const cat = categoriesFor_(cfg, prop.kind, scope).find(c => norm_(c.name) === norm_(r.category));
+    if (!cat) throw new Error('Choose a category from the ' + (scope === PERSONAL ? PERSONAL : prop.kind) + ' list, or add one with "+ New"');
+    const reimburseFrom = r.type === 'Expense' ? cleanName_(r.reimburse_from).slice(0, 60) : '';
     if (!typeMatches_(cat.type, r.type)) throw new Error('"' + cat.name + '" is an ' + cat.type + ' category');
     const account = r.account ? findAccount_(cfg, r.account) : '';
     if (r.account && !account) throw new Error('Unknown account: ' + r.account);
@@ -952,7 +1034,7 @@ function save_(r, user) {
       new Date(), dm[0],  // date string: Sheets parses it in the spreadsheet's own timezone
       String(r.time || ''), r.type, amount, prop.name, unit,
       payee, payer, cat.name, volantOf_(cat.name), cleanName_(r.details).slice(0, 200), others.join(', '),
-      account || '', receiptUrl, String(r.raw_note || ''), user, clientId,
+      account || '', receiptUrl, String(r.raw_note || ''), user, clientId, scope, reimburseFrom, '',
     ];
     log.appendRow(row);
     const rowNum = log.getLastRow();
@@ -1138,9 +1220,11 @@ function ensureVolantTabs_() {
     ex.getRange('A4:H4').setValues([['Posting Date', 'Details', 'Description', 'Amount', 'Nature of Transaction',
       'Category', 'Unit', 'Receipt']]).setFontWeight('bold').setBackground('#e8eaed');
     ex.setFrozenRows(4);
-    // Log columns: B Date, D Type, E Amount, F Property, G Unit, H Payee, I Payer, J Category, K Volant, L Details, O Receipt
+  }
+  {
+    // Log columns: B Date, D Type, E Amount, F Property, G Unit, H Payee, I Payer, J Category, K Volant, L Details, O Receipt, S Scope
     ex.getRange('A5').setFormula(
-      '=IFERROR(LET(f, FILTER(Log!A2:R, Log!F2:F=$B$2, YEAR(Log!B2:B)=$B$1),' +
+      '=IFERROR(LET(f, FILTER(Log!A2:U, Log!F2:F=$B$2, YEAR(Log!B2:B)=$B$1, Log!S2:S<>"Personal"),' +
       ' SORT(HSTACK(CHOOSECOLS(f,2), IF(CHOOSECOLS(f,4)="Income","Credit","Debit"),' +
       ' IF(CHOOSECOLS(f,4)="Income", CHOOSECOLS(f,9), CHOOSECOLS(f,8)) & IF(CHOOSECOLS(f,12)<>""," - "&CHOOSECOLS(f,12),""),' +
       ' CHOOSECOLS(f,5), CHOOSECOLS(f,11), CHOOSECOLS(f,10), CHOOSECOLS(f,7), CHOOSECOLS(f,15)), 1, TRUE)), "No entries")');
@@ -1156,10 +1240,12 @@ function ensureVolantTabs_() {
     sm.getRange('A1').setValue('Year').setFontWeight('bold');
     sm.getRange('B1').setValue(year);
     sm.getRange('B1').setBackground('#fff2a8');
-    sm.getRange('D1').setValue('Totals by Volant category (rows) and property (columns). Matches the RRE / Schedule C summary tabs.')
+    sm.getRange('D1').setValue('Totals by Volant category (rows) and property (columns). Business entries only. Matches the RRE / Schedule C summary tabs.')
       .setFontStyle('italic').setFontColor('#5f6368');
+  }
+  {
     sm.getRange('A3').setFormula(
-      '=IFERROR(QUERY(Log!A1:R, "select K, sum(E) where K is not null and K <> \'\' and year(B) = "&$B$1&" group by K pivot F label K \'Volant category\'", 1), "No entries for this year")');
+      '=IFERROR(QUERY(Log!A1:U, "select K, sum(E) where K is not null and K <> \'\' and (S is null or S <> \'Personal\') and year(B) = "&$B$1&" group by K pivot F label K \'Volant category\'", 1), "No entries for this year")');
     sm.getRange('B4:Z').setNumberFormat('$#,##0.00');
   }
 }
@@ -1203,9 +1289,12 @@ function ensureStructure_() {
       if (!dataRows_(sh).some(r => String(r[0]).trim())) {
         sh.getRange(2, 1, DEFAULT_CATEGORIES_.length, 3).setValues(DEFAULT_CATEGORIES_);
       }
+      if (!dataRows_(sh).some(r => canonType_(r[2], '') === PERSONAL)) {
+        sh.getRange(sh.getLastRow() + 1, 1, DEFAULT_PERSONAL_CATEGORIES_.length, 3).setValues(DEFAULT_PERSONAL_CATEGORIES_);
+      }
       sh.getRange(1, 1).setNote('Format "<Volant category>: <detail>". The part before ": " is what Volant\'s workbooks call the General Account.');
       sh.getRange(1, 2).setNote('Income or Expense.');
-      sh.getRange(1, 3).setNote('Rental (Schedule E + CapEx) or Business (Schedule C). Shown based on the property\'s Type.');
+      sh.getRange(1, 3).setNote('Rental (Schedule E + CapEx) or Business (Schedule C), shown based on the property\'s Type. "Personal" = household budget categories, used for Personal entries.');
     }
     if (isNew && name === 'Accounts') {
       sh.getRange(2, 1, 1, 2).setValues([[EXAMPLE_PREFIX + ' SW Business', '7373']])
