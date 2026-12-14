@@ -93,11 +93,12 @@
       <div class="home-actions">
         <label class="big-btn primary">
           <input id="in-camera" type="file" accept="image/*" capture="environment" hidden>
-          <span class="big-icon" aria-hidden="true">📷</span>Take Photo
+          <span class="big-icon" aria-hidden="true">📷</span>Scan Receipt
         </label>
         <label class="big-btn">
-          <input id="in-library" type="file" accept="image/*" hidden>
+          <input id="in-library" type="file" accept="image/*,application/pdf" hidden>
           <span class="big-icon" aria-hidden="true">🖼️</span>Choose Existing
+          <small class="big-sub">Photo or PDF</small>
         </label>
         <button id="btn-text" class="big-btn">
           <span class="big-icon" aria-hidden="true">✏️</span>Text Only
@@ -107,9 +108,30 @@
       <p id="offline-note" class="muted small center" hidden>Offline: you can still capture and save drafts.</p>
     </section>
 
+    <!-- SCAN -->
+    <section id="screen-scan" class="screen" hidden>
+      <p class="muted small center">Drag the corners to the edges of the receipt.</p>
+      <div class="scan-wrap"><canvas id="scan-canvas"></canvas></div>
+      <div class="row" style="justify-content:center">
+        <button id="btn-scan-auto" class="chip">Auto-detect</button>
+        <button id="btn-scan-reset" class="chip">Whole photo</button>
+      </div>
+      <div id="scan-modes" class="row" style="justify-content:center">
+        <button class="chip" data-mode="scan">Scan</button>
+        <button class="chip" data-mode="bw">Black &amp; white</button>
+        <button class="chip" data-mode="color">Color</button>
+      </div>
+      <div class="bottom-actions">
+        <button id="btn-scan-skip" class="btn secondary">Use photo as is</button>
+        <button id="btn-scan-done" class="btn primary grow">Done</button>
+      </div>
+    </section>
+
     <!-- CONTEXT -->
     <section id="screen-context" class="screen" hidden>
       <div id="thumb-wrap" class="thumb-wrap" hidden><img id="thumb" alt="Receipt preview"></div>
+      <div id="pdf-card" class="card pdf-card" hidden><span aria-hidden="true">📄</span> <b id="pdf-name"></b></div>
+      <button id="btn-rescan" class="btn ghost block" hidden>Adjust scan</button>
       <label class="field">Details
         <textarea id="note" rows="4" placeholder="Add details, e.g., lunch with plumber for Unit 2"></textarea>
       </label>

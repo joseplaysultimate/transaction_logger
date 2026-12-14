@@ -22,7 +22,7 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 7;
+const SCRIPT_VERSION = 8;
 
 // Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
 const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
@@ -779,7 +779,11 @@ function parse_(body) {
 
   const content = [];
   if (body.imageBase64) {
-    content.push({ type: 'image', source: { type: 'base64', media_type: body.imageMime || 'image/jpeg', data: body.imageBase64 } });
+    if (body.imageMime === 'application/pdf') {
+      content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: body.imageBase64 } });
+    } else {
+      content.push({ type: 'image', source: { type: 'base64', media_type: body.imageMime || 'image/jpeg', data: body.imageBase64 } });
+    }
   }
   content.push({ type: 'text', text: 'Note from the user: ' + (body.text ? String(body.text) : '(no note)') });
 
@@ -939,7 +943,7 @@ function save_(r, user) {
     let receiptUrl = '';
     if (r.imageBase64) {
       const safe = s => String(s || '').replace(/[^\w.-]+/g, '_').slice(0, 40);
-      const fname = [r.date, safe(prop.name), amount.toFixed(2), clientId.slice(0, 8)].join('_') + '.jpg';
+      const fname = [r.date, safe(prop.name), amount.toFixed(2), clientId.slice(0, 8)].join('_') + (r.imageMime === 'application/pdf' ? '.pdf' : '.jpg');
       const blob = Utilities.newBlob(Utilities.base64Decode(r.imageBase64), r.imageMime || 'image/jpeg', fname);
       receiptUrl = getReceiptsFolder_().createFile(blob).getUrl();
     }

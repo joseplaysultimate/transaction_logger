@@ -144,7 +144,7 @@ The Sheet's **Receipt Logger** menu still works too, but you shouldn't need it a
 
 ## Using the app
 
-1. **Take Photo**, **Choose Existing**, or **Text Only**.
+1. **Scan Receipt** (the app finds the receipt's edges and straightens it; drag the corners if needed, and choose Scan, Black & white or Color), **Choose Existing** (a photo or a PDF, e.g. an emailed invoice saved to Files), or **Text Only**.
 2. Add details, e.g. "lunch with plumber for unit 2", then tap **Process**.
 3. Claude fills in what it can. Tap the cards to fill in the rest; tap anything in the summary to change it.
 4. **Save to Log**.

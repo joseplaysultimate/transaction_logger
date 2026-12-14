@@ -3,7 +3,7 @@
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
 const MIN_SCRIPT_VERSION = 6;
-const LATEST_SCRIPT_VERSION = 7;
+const LATEST_SCRIPT_VERSION = 8;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
@@ -200,9 +200,9 @@ async function refreshConfig(silent) {
 /* ═════════════ Navigation ═════════════ */
 const TITLES = {
   setup: 'Settings', invite: 'Set up', home: 'Transaction Logger', context: 'Details', loading: 'Processing',
-  error: 'Problem', review: 'Review', done: 'Saved', drafts: 'Drafts', manage: 'Manage',
+  scan: 'Scan', error: 'Problem', review: 'Review', done: 'Saved', drafts: 'Drafts', manage: 'Manage',
 };
-const BACK = { manage: 'home', setup: 'home', context: 'home', error: 'context', review: 'context', drafts: 'home', done: 'home' };
+const BACK = { scan: 'home', manage: 'home', setup: 'home', context: 'home', error: 'context', review: 'context', drafts: 'home', done: 'home' };
 
 function show(name) {
   document.querySelectorAll('.screen').forEach((s) => { s.hidden = s.id !== 'screen-' + name; });
@@ -380,9 +380,239 @@ for (const id of ['in-camera', 'in-library']) {
     const file = ev.target.files && ev.target.files[0];
     ev.target.value = '';
     if (!file) return;
-    try { startContext(await resizeImage(file)); } catch (e) { toast(e.message, 4000); }
+    try {
+      if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+        if (file.size > MAX_PDF_BYTES) return toast('That PDF is over 10 MB. Try a smaller one, or a photo of the receipt.', 5000);
+        return startContext({ kind: 'pdf', name: file.name, mime: 'application/pdf', b64: await readFileBase64(file) });
+      }
+      openScan(await loadImageCanvas(file));
+    } catch (e) { toast(e.message, 4000); }
   });
 }
+/* ═════════════ Scan (find edges, straighten, clean up) ═════════════ */
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const scan = { src: null, quad: null, mode: 'scan', drag: -1, fit: 1 };
+
+function loadImageCanvas(file, max = 2400) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);   // browsers apply EXIF orientation
+      URL.revokeObjectURL(url);
+      resolve(c);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image.')); };
+    img.src = url;
+  });
+}
+
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1]);
+    r.onerror = () => reject(new Error('Could not read that file.'));
+    r.readAsDataURL(file);
+  });
+}
+
+/** Paper is usually brighter than what it lies on: threshold, take the biggest bright blob, use its extreme corners. */
+function detectQuad(canvas) {
+  const W = canvas.width, H = canvas.height;
+  const k = 320 / Math.max(W, H), w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+  const sc = document.createElement('canvas'); sc.width = w; sc.height = h;
+  sc.getContext('2d').drawImage(canvas, 0, 0, w, h);
+  const d = sc.getContext('2d').getImageData(0, 0, w, h).data;
+  const g = new Uint8Array(w * h), hist = new Array(256).fill(0);
+  for (let i = 0; i < w * h; i++) { const v = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000 | 0; g[i] = v; hist[v]++; }
+  // Otsu threshold
+  let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let sumB = 0, wB = 0, best = 0, thr = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB) continue; const wF = w * h - wB; if (!wF) break;
+    sumB += t * hist[t]; const mB = sumB / wB, mF = (sum - sumB) / wF, between = wB * wF * (mB - mF) ** 2;
+    if (between > best) { best = between; thr = t; }
+  }
+  // largest bright connected component
+  const seen = new Uint8Array(w * h); let bestPix = null;
+  const stack = new Int32Array(w * h);
+  for (let s0 = 0; s0 < w * h; s0++) {
+    if (seen[s0] || g[s0] <= thr) continue;
+    let top = 0, n = 0; stack[top++] = s0; seen[s0] = 1; const pix = [];
+    while (top) {
+      const p = stack[--top]; pix.push(p); n++;
+      const x = p % w, y = (p / w) | 0;
+      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1]) {
+        if (q >= 0 && !seen[q] && g[q] > thr) { seen[q] = 1; stack[top++] = q; }
+      }
+    }
+    if (!bestPix || n > bestPix.length) bestPix = pix;
+  }
+  const inset = () => { const m = 0.04; return [[W * m, H * m], [W * (1 - m), H * m], [W * (1 - m), H * (1 - m)], [W * m, H * (1 - m)]]; };
+  if (!bestPix) return inset();
+  const ratio = bestPix.length / (w * h);
+  if (ratio < 0.08 || ratio > 0.97) return inset();
+  let tl, tr, br, bl, mnS = Infinity, mxS = -Infinity, mnD = Infinity, mxD = -Infinity;
+  for (const p of bestPix) {
+    const x = p % w, y = (p / w) | 0, s = x + y, df = x - y;
+    if (s < mnS) { mnS = s; tl = [x, y]; } if (s > mxS) { mxS = s; br = [x, y]; }
+    if (df > mxD) { mxD = df; tr = [x, y]; } if (df < mnD) { mnD = df; bl = [x, y]; }
+  }
+  return [tl, tr, br, bl].map(([x, y]) => [(x + 0.5) / k, (y + 0.5) / k]);
+}
+
+/** Homography that maps the output rectangle onto the chosen quad (solved with Gaussian elimination). */
+function homography(W, H, quad) {
+  const srcPts = [[0, 0], [W, 0], [W, H], [0, H]], A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [u, v] = srcPts[i], [x, y] = quad[i];
+    A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x);
+    A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+  }
+  for (let c = 0; c < 8; c++) {
+    let piv = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    [A[c], A[piv]] = [A[piv], A[c]]; [b[c], b[piv]] = [b[piv], b[c]];
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue; const f = A[r][c] / A[c][c];
+      for (let j = c; j < 8; j++) A[r][j] -= f * A[c][j]; b[r] -= f * b[c];
+    }
+  }
+  return b.map((v, i) => v / A[i][i]);
+}
+
+function warpQuad(src, quad, maxOut = 1568) {
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let W = Math.max(dist(quad[0], quad[1]), dist(quad[3], quad[2]));
+  let H = Math.max(dist(quad[0], quad[3]), dist(quad[1], quad[2]));
+  const s = Math.min(1, maxOut / Math.max(W, H)); W = Math.max(1, Math.round(W * s)); H = Math.max(1, Math.round(H * s));
+  const h = homography(W, H, quad);
+  const sd = src.getContext('2d').getImageData(0, 0, src.width, src.height), sp = sd.data, sw = src.width, sh = src.height;
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const od = out.getContext('2d').createImageData(W, H), op = od.data;
+  for (let v = 0; v < H; v++) {
+    for (let u = 0; u < W; u++) {
+      const den = h[6] * u + h[7] * v + 1, x = (h[0] * u + h[1] * v + h[2]) / den, y = (h[3] * u + h[4] * v + h[5]) / den;
+      const x0 = Math.max(0, Math.min(sw - 2, Math.floor(x))), y0 = Math.max(0, Math.min(sh - 2, Math.floor(y)));
+      const fx = Math.min(1, Math.max(0, x - x0)), fy = Math.min(1, Math.max(0, y - y0));
+      const i00 = (y0 * sw + x0) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4, o = (v * W + u) * 4;
+      for (let c = 0; c < 3; c++) {
+        op[o + c] = (sp[i00 + c] * (1 - fx) + sp[i10 + c] * fx) * (1 - fy) + (sp[i01 + c] * (1 - fx) + sp[i11 + c] * fx) * fy;
+      }
+      op[o + 3] = 255;
+    }
+  }
+  out.getContext('2d').putImageData(od, 0, 0);
+  return out;
+}
+
+/** 'color' = as is; 'scan' = grayscale with stretched contrast; 'bw' = adaptive black & white. */
+function enhanceCanvas(c, mode) {
+  if (mode === 'color') return c;
+  const ctx = c.getContext('2d'), W = c.width, H = c.height, id = ctx.getImageData(0, 0, W, H), p = id.data;
+  const g = new Uint8ClampedArray(W * H), hist = new Array(256).fill(0);
+  for (let i = 0; i < W * H; i++) { const v = (p[i * 4] * 299 + p[i * 4 + 1] * 587 + p[i * 4 + 2] * 114) / 1000; g[i] = v; hist[g[i]]++; }
+  if (mode === 'bw') {
+    const S = Math.max(8, Math.round(Math.max(W, H) / 16)), T = 0.15, ii = new Float64Array((W + 1) * (H + 1));
+    for (let y = 1; y <= H; y++) { let row = 0; for (let x = 1; x <= W; x++) { row += g[(y - 1) * W + x - 1]; ii[y * (W + 1) + x] = ii[(y - 1) * (W + 1) + x] + row; } }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const x1 = Math.max(0, x - S), x2 = Math.min(W, x + S), y1 = Math.max(0, y - S), y2 = Math.min(H, y + S);
+      const area = (x2 - x1) * (y2 - y1), total = ii[y2 * (W + 1) + x2] - ii[y1 * (W + 1) + x2] - ii[y2 * (W + 1) + x1] + ii[y1 * (W + 1) + x1];
+      const v = g[y * W + x] * area <= total * (1 - T) ? 0 : 255, o = (y * W + x) * 4;
+      p[o] = p[o + 1] = p[o + 2] = v;
+    }
+  } else {
+    // Paper white = 95th percentile; ink = 1st percentile, but always keep at least 80 levels of range
+    // (a nearly all-white receipt would otherwise turn black).
+    let lo1 = 0, hi = 255, acc = 0; const n = W * H;
+    for (let t = 0; t < 256; t++) { acc += hist[t]; if (acc >= n * 0.01) { lo1 = t; break; } }
+    acc = 0; for (let t = 0; t < 256; t++) { acc += hist[t]; if (acc >= n * 0.95) { hi = t; break; } }
+    hi = Math.max(hi, 80);
+    const lo = Math.max(0, Math.min(lo1, hi - 80));
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < n; i++) { const v = Math.max(0, Math.min(255, ((g[i] - lo) / span) * 255)); const o = i * 4; p[o] = p[o + 1] = p[o + 2] = v; }
+  }
+  ctx.putImageData(id, 0, 0);
+  return c;
+}
+
+function canvasToImage(c, quality = 0.85) {
+  const dataUrl = c.toDataURL('image/jpeg', quality);
+  return { dataUrl, b64: dataUrl.split(',')[1], mime: 'image/jpeg' };
+}
+
+function openScan(srcCanvas) {
+  scan.src = srcCanvas; scan.quad = detectQuad(srcCanvas); scan.drag = -1;
+  show('scan');
+  drawScan();
+  document.querySelectorAll('#scan-modes .chip').forEach((b) => b.classList.toggle('on', b.dataset.mode === scan.mode));
+}
+
+function drawScan() {
+  const cv = $('scan-canvas'), src = scan.src;
+  const maxW = Math.min(cv.parentElement.clientWidth || 360, 560), maxH = window.innerHeight * 0.58;
+  scan.fit = Math.min(maxW / src.width, maxH / src.height);
+  const cw = src.width * scan.fit, ch = src.height * scan.fit, dpr = window.devicePixelRatio || 1;
+  cv.style.width = cw + 'px'; cv.style.height = ch + 'px'; cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.drawImage(src, 0, 0, cw, ch);
+  const q = scan.quad.map(([x, y]) => [x * scan.fit, y * scan.fit]);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.moveTo(q[0][0], q[0][1]); for (let i = 3; i >= 0; i--) ctx.lineTo(q[i][0], q[i][1]); ctx.closePath(); ctx.fill('evenodd');
+  ctx.strokeStyle = '#4d8bff'; ctx.lineWidth = 2.5; ctx.beginPath(); q.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.stroke();
+  for (const [x, y] of q) { ctx.beginPath(); ctx.arc(x, y, 12, 0, Math.PI * 2); ctx.fillStyle = 'rgba(77,139,255,0.35)'; ctx.fill(); ctx.lineWidth = 3; ctx.stroke(); }
+}
+
+(() => {
+  const cv = $('scan-canvas');
+  const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / scan.fit, (e.clientY - r.top) / scan.fit]; };
+  cv.addEventListener('pointerdown', (e) => {
+    const [x, y] = pos(e); let bestI = -1, bestD = 44 / scan.fit;
+    scan.quad.forEach(([qx, qy], i) => { const d0 = Math.hypot(qx - x, qy - y); if (d0 < bestD) { bestD = d0; bestI = i; } });
+    scan.drag = bestI; if (bestI >= 0) { cv.setPointerCapture(e.pointerId); e.preventDefault(); }
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (scan.drag < 0) return;
+    const [x, y] = pos(e);
+    scan.quad[scan.drag] = [Math.max(0, Math.min(scan.src.width, x)), Math.max(0, Math.min(scan.src.height, y))];
+    drawScan(); e.preventDefault();
+  });
+  const end = () => { scan.drag = -1; };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  document.querySelectorAll('#scan-modes .chip').forEach((b) => b.addEventListener('click', () => {
+    scan.mode = b.dataset.mode; LS.set('txl.scanMode', scan.mode);
+    document.querySelectorAll('#scan-modes .chip').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  scan.mode = LS.get('txl.scanMode', 'scan');
+  $('btn-scan-reset').addEventListener('click', () => {
+    const W = scan.src.width, H = scan.src.height; scan.quad = [[0, 0], [W, 0], [W, H], [0, H]]; drawScan();
+  });
+  $('btn-scan-auto').addEventListener('click', () => { scan.quad = detectQuad(scan.src); drawScan(); });
+  $('btn-scan-skip').addEventListener('click', () => startContext(canvasToImage(scaleCanvas(scan.src, 1568), 0.8)));
+  $('btn-scan-done').addEventListener('click', () => {
+    $('btn-scan-done').disabled = true;
+    setTimeout(() => {
+      try { startContext(canvasToImage(enhanceCanvas(warpQuad(scan.src, scan.quad), scan.mode))); }
+      catch (e) { toast('Could not process the scan: ' + e.message, 5000); }
+      finally { $('btn-scan-done').disabled = false; }
+    }, 30);
+  });
+  window.addEventListener('resize', () => { if (state.screen === 'scan') drawScan(); });
+})();
+
+function scaleCanvas(c, max) {
+  const s = Math.min(1, max / Math.max(c.width, c.height));
+  if (s === 1) return c;
+  const o = document.createElement('canvas'); o.width = Math.round(c.width * s); o.height = Math.round(c.height * s);
+  o.getContext('2d').drawImage(c, 0, 0, o.width, o.height);
+  return o;
+}
+
+
 
 function resizeImage(file, max = 1568, quality = 0.8) {
   return new Promise((resolve, reject) => {
@@ -408,14 +638,19 @@ function resizeImage(file, max = 1568, quality = 0.8) {
 /* ═════════════ Context ═════════════ */
 function startContext(image, note = '', draftId = null) {
   state.image = image; state.note = note; state.draftId = draftId;
-  $('thumb-wrap').hidden = !image;
-  if (image) $('thumb').src = image.dataUrl;
+  const isPdf = !!(image && image.kind === 'pdf');
+  $('thumb-wrap').hidden = !image || isPdf;
+  $('pdf-card').hidden = !isPdf;
+  if (isPdf) $('pdf-name').textContent = image.name || 'Document.pdf';
+  else if (image) $('thumb').src = image.dataUrl;
+  $('btn-rescan').hidden = !(image && !isPdf && scan.src);
   $('note').value = note;
   show('context');
   if (!image) setTimeout(() => $('note').focus(), 50);
 }
 
 $('btn-process').addEventListener('click', () => processEntry());
+$('btn-rescan').addEventListener('click', () => { if (scan.src) { show('scan'); drawScan(); } });
 $('btn-draft').addEventListener('click', () => saveDraft());
 $('btn-retry').addEventListener('click', () => processEntry());
 $('btn-manual').addEventListener('click', () => startReview({ date: todayStr(), time: nowStr() }));
@@ -835,20 +1070,41 @@ function categoryPicker() {
   }
   const search = el('input', { type: 'search', class: 'search', placeholder: 'Search categories', autocomplete: 'off' });
   const list = el('div');
+  // Two levels: main categories first; tapping one shows its detail categories. Searching shows matches directly.
+  let openGroup = f.category ? volantOf(f.category) : null;
+  const pick = (c) => { f.category = c.name; rerender(); };
   const render = () => {
     const q = norm(search.value);
-    const hits = q ? all.filter((c) => norm(c.name).includes(q)) : all;
+    if (q) {
+      const hits = all.filter((c) => norm(c.name).includes(q));
+      list.replaceChildren(hits.length
+        ? el('div', { class: 'opts compact' }, hits.map((c) => el('button', { class: 'opt' + (f.category === c.name ? ' sel' : ''), onclick: () => pick(c) },
+          detailOf(c.name), c.name.includes(': ') ? el('small', { class: 'opt-sub' }, volantOf(c.name)) : null)))
+        : el('p', { class: 'muted small' }, 'No match. Tap “+ New category” to add it.'));
+      return;
+    }
     const groups = [];
-    for (const c of hits) {
+    for (const c of all) {
       const g = volantOf(c.name);
       let grp = groups.find((x) => x.name === g);
       if (!grp) { grp = { name: g, items: [] }; groups.push(grp); }
       grp.items.push(c);
     }
-    list.replaceChildren(...(groups.length ? groups.map((g) => el('div', { class: 'cat-group' },
-      el('div', { class: 'cat-head' }, g.name),
-      el('div', { class: 'opts' }, g.items.map((c) => opt(detailOf(c.name), f.category === c.name, () => { f.category = c.name; rerender(); })))))
-      : [el('p', { class: 'muted small' }, 'No match. Tap “+ New category” to add it.')]));
+    const grp = openGroup && groups.find((g) => g.name === openGroup);
+    if (grp && !(grp.items.length === 1 && detailOf(grp.items[0].name) === grp.name)) {
+      list.replaceChildren(
+        el('button', { class: 'crumb', onclick: () => { openGroup = null; render(); } }, '‹ All categories'),
+        el('div', { class: 'cat-head' }, grp.name),
+        el('div', { class: 'opts compact' }, grp.items.map((c) => opt(detailOf(c.name), f.category === c.name, () => pick(c)))));
+      return;
+    }
+    list.replaceChildren(el('div', { class: 'opts compact' }, groups.map((g) => {
+      // A main category with a single detail of the same name (e.g. "Meals: Meals") is picked in one tap.
+      const single = g.items.length === 1 && detailOf(g.items[0].name) === g.name;
+      const selected = f.category && volantOf(f.category) === g.name;
+      return el('button', { class: 'opt' + (selected ? ' sel' : ''), onclick: () => (single ? pick(g.items[0]) : (openGroup = g.name, render())) },
+        g.name, single ? null : el('small', { class: 'opt-sub' }, `${g.items.length} ›`));
+    })));
   };
   const newBtn = el('div', { class: 'opts', style: 'margin-bottom:8px' }, opt('+ New category', false, () => form.open(), 'new wide'));
   search.addEventListener('input', render);
@@ -1050,6 +1306,7 @@ $('done-link').addEventListener('click', () => clearTimeout(doneTimer));
 
 function resetFlow() {
   state.image = null; state.note = ''; state.draftId = null; state.fields = null; state.clientId = null;
+  scan.src = null;
   $('note').value = '';
 }
 
@@ -1090,7 +1347,7 @@ async function openDrafts() {
   const list = $('draft-list');
   if (!drafts.length) { list.replaceChildren(el('p', { class: 'muted' }, 'No drafts.')); return; }
   list.replaceChildren(...drafts.map((d) => el('div', { class: 'draft' },
-    d.image ? el('img', { src: d.image.dataUrl, alt: '' }) : el('div', { class: 'noimg' }, '✏️'),
+    d.image && d.image.dataUrl ? el('img', { src: d.image.dataUrl, alt: '' }) : el('div', { class: 'noimg' }, d.image ? '📄' : '✏️'),
     el('div', { class: 'info' },
       el('p', { class: 'strong' }, d.note || '(no details)'),
       el('p', { class: 'muted small' }, new Date(d.createdAt).toLocaleString())),
