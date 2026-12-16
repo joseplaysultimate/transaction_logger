@@ -128,6 +128,16 @@ Volant asks for receipts or invoices for repairs, maintenance and improvements o
 1. Turn on **Google Apps Script API** for your Google account at [script.google.com/home/usersettings](https://script.google.com/home/usersettings). The app shows a button for this if it's off.
 2. Install script **version 7** by hand once (steps below). Version 7 adds the permissions needed for self-updating and emailing reports, and Google requires the owner to approve new permissions.
 
+**If Google says the API "has not been used in project … or it is disabled"** (and that project page says "You need additional access"): Google won't let you change the hidden project it made for your script. Connect the script to your own (free) Google Cloud project once:
+1. [console.cloud.google.com/projectcreate](https://console.cloud.google.com/projectcreate): name it `Transaction Logger`, then **Create**. Select it at the top, and copy the **Project number** from [IAM & Admin → Settings](https://console.cloud.google.com/iam-admin/settings).
+2. [Enable the Apps Script API](https://console.cloud.google.com/apis/library/script.googleapis.com) for that project.
+3. [Google Auth Platform](https://console.cloud.google.com/auth/overview) → **Get started**: app name, support email, Audience **Internal** (Google Workspace accounts) or **External** (regular Gmail; then add your own address as a test user), contact email, then **Create**. Don't create an OAuth client; Apps Script makes its own.
+4. Apps Script editor → ⚙️ **Project Settings** → **Change project** → paste the project number → **Set project**.
+5. Run **menuSetup** once and approve the permissions, then **Deploy → Manage deployments → ✏️ → New version → Deploy**.
+6. In the app: **Update & deploy → Reinstall latest version**. A green "Updated" means one-tap updates work.
+
+Household members (who sign in with invite links) are not affected by the Audience setting; only the Sheet owner approves permissions.
+
 **By hand** (first time, or when an update needs new Google permissions; the app will say so):
 1. Sheet → **Extensions → Apps Script**. Replace all of `Code.gs` with the new version, and replace `appsscript.json` too → 💾 **Save**.
 2. Select the function **menuSetup** and click **Run**. Approve the new permissions when Google asks. (Or reload the Sheet and use **Receipt Logger → Set up / Repair**.)
