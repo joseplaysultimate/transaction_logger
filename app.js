@@ -25,7 +25,7 @@ function friendlyError(msg) {
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
 const MIN_SCRIPT_VERSION = 9;
-const LATEST_SCRIPT_VERSION = 12;
+const LATEST_SCRIPT_VERSION = 13;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
@@ -973,6 +973,7 @@ function buildCard(k) {
         if (sameDigits && confirm(`“${sameDigits.name}” already ends in ${last4}. Use it instead?`)) { f.account = sameDigits.name; return rerender(); }
         const a = { name: cleanName(v.name), last4 };
         state.config.accounts.push(a);
+        state.config.accounts.sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()));
         state.newItems.account = a;
         f.account = a.name;
         rerender();
@@ -1144,6 +1145,8 @@ function categoryPicker() {
     if (m.close && confirm(`“${m.close}” already exists. Use it instead?`)) { f.category = m.close; return rerender(); }
     const c = { name, type: f.type, schedule: f.scope === 'Personal' ? 'Personal' : sched };
     state.config.categories.push(c);
+    const rank = (t) => (t === 'Income' ? 0 : t === 'Expense' ? 1 : 2);
+    state.config.categories.sort((x, y) => rank(x.type) - rank(y.type) || x.name.toLowerCase().localeCompare(y.name.toLowerCase()));
     state.newItems.category = c;
     f.category = name;
     rerender();

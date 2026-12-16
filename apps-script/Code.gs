@@ -22,7 +22,7 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 12;
+const SCRIPT_VERSION = 13;
 
 // Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
 const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
@@ -551,6 +551,7 @@ function saveRow_(tab, row, key, values) {
   }
   if (tab === 'Accounts') sh.getRange(target, 2).setNumberFormat('@');
   sh.getRange(target, 1, 1, headers.length).setValues([v]).setFontColor(null).setFontStyle(null);
+  sortListTab_(tab);
   return rowsOf_(tab);
 }
 
@@ -1089,6 +1090,36 @@ function addNewItems_(n) {
       sh.getRange(sh.getLastRow(), 2).setNumberFormat('@').setValue(String(a.last4 || '').replace(/\D/g, '').slice(-4));
     }
   }
+  if (n.category) sortListTab_('Categories');
+  if (n.account) sortListTab_('Accounts');
+}
+
+/**
+ * Keep lists tidy: Accounts A→Z by name; Categories grouped Income first, then Expense
+ * (then any other Type), each A→Z by category name. Example ("e.g.") rows stay on top.
+ */
+function sortListTab_(tab) {
+  if (tab !== 'Accounts' && tab !== 'Categories') return;
+  const sh = SpreadsheetApp.getActive().getSheetByName(tab);
+  if (!sh || sh.getLastRow() < 3) return;
+  const width = TABS[tab].length, n = sh.getLastRow() - 1;
+  const range = sh.getRange(2, 1, n, width);
+  const rows = range.getValues();
+  const real = rows.filter(r => String(r[0]).trim());
+  const examples = real.filter(r => !isRealValue_(r[0]));
+  const items = real.filter(r => isRealValue_(r[0]));
+  const name = r => String(r[0]).trim().toLowerCase();
+  const typeRank = r => { const t = canonType_(r[1], ''); return t === 'Income' ? 0 : t === 'Expense' ? 1 : 2; };
+  items.sort(tab === 'Accounts'
+    ? (a, b) => name(a).localeCompare(name(b))
+    : (a, b) => typeRank(a) - typeRank(b) || name(a).localeCompare(name(b)) ||
+        String(a[2]).localeCompare(String(b[2])));
+  const sorted = examples.concat(items);
+  while (sorted.length < n) sorted.push(new Array(width).fill(''));   // blank rows move to the bottom
+  if (tab === 'Accounts') sh.getRange(2, 2, n, 1).setNumberFormat('@');   // keep leading zeros in Last_4
+  range.setValues(sorted.map(r => r.map(v => (v === null || v === undefined ? '' : v))));
+  range.setFontColor(null).setFontStyle(null);
+  if (examples.length) sh.getRange(2, 1, examples.length, width).setFontColor('#9aa0a6').setFontStyle('italic');
 }
 
 /** Returns map normalizedName → canonical spelling, after adding/updating every name. */
@@ -1335,6 +1366,8 @@ function ensureStructure_() {
       sh.getRange(1, 1).setNote('Managed by Receipt Logger → Add user / Deactivate user. Tokens are like passwords.');
     }
   });
+  sortListTab_('Accounts');
+  sortListTab_('Categories');
   ensureChoices_();
   ensureVolantTabs_();
   const def = ss.getSheetByName('Sheet1');
