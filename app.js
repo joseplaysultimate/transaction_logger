@@ -1736,12 +1736,21 @@ function renderManageUpdate(result) {
     try {
       const d = await manageCall('update', { force });
       if (d.upToDate) return renderManageUpdate(el('div', { class: 'status ok' }, `Already up to date (version ${d.version}).`));
+      const projectLink = d.detail && (/https:\/\/console\.(developers|cloud)\.google\.com\/\S+/.exec(d.detail) || [])[0];
+      if (d.apiDisabled && projectLink) {
+        // The user setting is on, but the API is off for the script's own Google Cloud project.
+        return renderManageUpdate(el('div', { class: 'card warn' }, el('h3', {}, 'One more switch (in Google Cloud)'),
+          el('p', {}, 'Google needs the Apps Script API turned on for this script’s Google Cloud project too. Open the link signed in as the Sheet owner and click Enable (if it says Manage, it’s already on).'),
+          el('a', { class: 'btn primary block', href: projectLink.replace(/[).,]+$/, ''), target: '_blank', rel: 'noopener', style: 'display:flex;align-items:center;justify-content:center;text-decoration:none' }, 'Enable for this script’s project'),
+          el('p', { class: 'muted small' }, 'Then wait 2–3 minutes and tap Update again. If Google says the project can’t be found or you lack access, install this update by hand once (INSTALL.md → Updating the script).'),
+          el('details', {}, el('summary', {}, 'Google’s message'), el('p', { class: 'small', style: 'overflow-wrap:anywhere' }, d.detail))));
+      }
       if (d.apiDisabled) {
         return renderManageUpdate(el('div', { class: 'card warn' }, el('h3', {}, 'One switch to turn on'),
           el('p', {}, 'The Sheet owner (the Google account that deployed the script) needs to turn on “Google Apps Script API” once.'),
           el('a', { class: 'btn primary block', href: GOOGLE_API_SETTINGS_URL, target: '_blank', rel: 'noopener', style: 'display:flex;align-items:center;justify-content:center;text-decoration:none' }, 'Open Google setting'),
           el('p', { class: 'muted small' }, 'Switch “Google Apps Script API” to On, come back, and tap Update again. If it is already On, wait 2–3 minutes (Google takes a moment to apply it) and try again.'),
-          d.detail ? el('details', {}, el('summary', {}, 'Google’s message'), el('p', { class: 'small' }, d.detail)) : null));
+          d.detail ? el('details', {}, el('summary', {}, 'Google’s message'), el('p', { class: 'small', style: 'overflow-wrap:anywhere' }, d.detail)) : null));
       }
       if (d.needsAuth) {
         return renderManageUpdate(el('div', { class: 'card warn' }, el('h3', {}, 'Owner approval needed'), el('p', {}, d.error),
