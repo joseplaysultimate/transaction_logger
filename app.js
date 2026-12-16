@@ -1,9 +1,31 @@
 'use strict';
 
+/* Every press should look pressed: iOS only shows :active styles when a touch listener exists. */
+document.addEventListener('touchstart', () => {}, { passive: true });
+
+/** Show a busy label on a button while an async action runs, then restore it. */
+async function withBusy(btn, label, fn) {
+  if (!btn || btn.dataset.busy) return;
+  const old = btn.textContent;
+  btn.dataset.busy = '1'; btn.disabled = true; btn.classList.add('busy'); btn.textContent = label;
+  try { return await fn(); } finally {
+    btn.textContent = old; btn.disabled = false; btn.classList.remove('busy'); delete btn.dataset.busy;
+  }
+}
+
+/** Turn known Google errors into steps a person can follow. */
+function friendlyError(msg) {
+  const m = /Permission denied while enabling APIs: ([\w,\s]+?) for GCP project (\d+)/i.exec(msg || '');
+  if (m) {
+    return `Google needs the ${m[1].trim()} API turned on for your Google Cloud project (${m[2]}). The Sheet owner can enable it at console.cloud.google.com → APIs & Services → Library, then try again. Your entry is still here.`;
+  }
+  return msg;
+}
+
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
 const MIN_SCRIPT_VERSION = 9;
-const LATEST_SCRIPT_VERSION = 11;
+const LATEST_SCRIPT_VERSION = 12;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
@@ -291,7 +313,7 @@ function blockIfTooOld() {
 $('btn-paste-code').addEventListener('click', async () => {
   try {
     const t = await navigator.clipboard.readText();
-    if (t) $('setup-code').value = t.trim();
+    if (t) { $('setup-code').value = t.trim(); toast('Pasted. Now tap Connect.'); } else toast('The clipboard is empty');
   } catch {
     toast('Long-press the box and tap Paste');
     $('setup-code').focus();
@@ -312,10 +334,10 @@ $('btn-save-manual').addEventListener('click', () => {
   if (!token) return setStatus('setup-status', 'Enter your token.', 'error');
   connect({ url, token });
 });
-$('btn-refresh').addEventListener('click', async () => {
+$('btn-refresh').addEventListener('click', (e) => withBusy(e.currentTarget, 'Refreshing…', async () => {
   await refreshConfig(false);
   openSettings();
-});
+}));
 $('btn-disconnect').addEventListener('click', () => {
   if (!confirm('Disconnect this phone? Drafts and unsent items stay on the phone.')) return;
   state.settings = null; state.config = null;
@@ -371,11 +393,11 @@ function renderHome() {
   updateCounts();
 }
 
-$('btn-check-again').addEventListener('click', () => refreshConfig(false));
-$('btn-script-check').addEventListener('click', () => refreshConfig(false));
+$('btn-check-again').addEventListener('click', (e) => withBusy(e.currentTarget, 'Checking…', () => refreshConfig(false)));
+$('btn-script-check').addEventListener('click', (e) => withBusy(e.currentTarget, 'Checking…', () => refreshConfig(false)));
 $('btn-text').addEventListener('click', () => startContext(null));
 $('btn-drafts').addEventListener('click', () => openDrafts());
-$('btn-sync').addEventListener('click', () => syncQueue(true));
+$('btn-sync').addEventListener('click', (e) => withBusy(e.currentTarget, 'Sending…', () => syncQueue(true)));
 for (const id of ['in-camera', 'in-library']) {
   $(id).addEventListener('change', async (ev) => {
     const file = ev.target.files && ev.target.files[0];
@@ -590,16 +612,16 @@ function drawScan() {
   }));
   scan.mode = LS.get('txl.scanMode', 'scan');
   $('btn-scan-reset').addEventListener('click', () => {
-    const W = scan.src.width, H = scan.src.height; scan.quad = [[0, 0], [W, 0], [W, H], [0, H]]; drawScan();
+    const W = scan.src.width, H = scan.src.height; scan.quad = [[0, 0], [W, 0], [W, H], [0, H]]; drawScan(); toast('Using the whole photo');
   });
-  $('btn-scan-auto').addEventListener('click', () => { scan.quad = detectQuad(scan.src); drawScan(); });
+  $('btn-scan-auto').addEventListener('click', () => { scan.quad = detectQuad(scan.src); drawScan(); toast('Edges detected'); });
   $('btn-scan-skip').addEventListener('click', () => startContext(canvasToImage(scaleCanvas(scan.src, 1568), 0.8)));
   $('btn-scan-done').addEventListener('click', () => {
-    $('btn-scan-done').disabled = true;
+    $('btn-scan-done').disabled = true; $('btn-scan-done').textContent = 'Processing…';
     setTimeout(() => {
       try { startContext(canvasToImage(enhanceCanvas(warpQuad(scan.src, scan.quad), scan.mode))); }
       catch (e) { toast('Could not process the scan: ' + e.message, 5000); }
-      finally { $('btn-scan-done').disabled = false; }
+      finally { $('btn-scan-done').disabled = false; $('btn-scan-done').textContent = 'Done'; }
     }, 30);
   });
   window.addEventListener('resize', () => { if (state.screen === 'scan') drawScan(); });
@@ -1344,7 +1366,7 @@ async function saveRecord() {
       await finishDraft(); bumpContacts(rec);
       showDone({ queued: true });
     } else {
-      toast(e.message, 6000);
+      toast(friendlyError(e.message), 8000);
     }
   } finally {
     btn.disabled = false; btn.textContent = 'Save to Log';

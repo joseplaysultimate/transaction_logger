@@ -130,7 +130,7 @@ Volant asks for receipts or invoices for repairs, maintenance and improvements o
 
 **If Google says the API "has not been used in project … or it is disabled"** (and that project page says "You need additional access"): Google won't let you change the hidden project it made for your script. Connect the script to your own (free) Google Cloud project once:
 1. [console.cloud.google.com/projectcreate](https://console.cloud.google.com/projectcreate): name it `Transaction Logger`, then **Create**. Select it at the top, and copy the **Project number** from [IAM & Admin → Settings](https://console.cloud.google.com/iam-admin/settings).
-2. [Enable the Apps Script API](https://console.cloud.google.com/apis/library/script.googleapis.com) for that project.
+2. For that project, enable the [Apps Script API](https://console.cloud.google.com/apis/library/script.googleapis.com), the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) (for saving receipts) and the [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com).
 3. [Google Auth Platform](https://console.cloud.google.com/auth/overview) → **Get started**: app name, support email, Audience **Internal** (Google Workspace accounts) or **External** (regular Gmail; then add your own address as a test user), contact email, then **Create**. Don't create an OAuth client; Apps Script makes its own.
 4. Apps Script editor → ⚙️ **Project Settings** → **Change project** → paste the project number → **Set project**.
 5. Run **menuSetup** once and approve the permissions, then **Deploy → Manage deployments → ✏️ → New version → Deploy**.

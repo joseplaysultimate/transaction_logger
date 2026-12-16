@@ -41,6 +41,13 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* Visible feedback on every press */
+button, .big-btn, label.big-btn, a.btn { transition: transform .06s ease, filter .06s ease, background-color .1s ease; }
+button:active:not(:disabled), .big-btn:active, a.btn:active, .chip:active, .opt:active, .sum-item:active,
+.menu-item:active:not(:disabled), .list-head:active, .crumb:active, .icon-btn:active, .reimb-item:active {
+  transform: scale(.97); filter: brightness(.88);
+}
+.btn.busy, .chip.busy { opacity: .75; cursor: progress; }
 html, body { margin: 0; }
 body {
   background: var(--bg);

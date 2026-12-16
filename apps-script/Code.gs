@@ -22,7 +22,7 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 11;
+const SCRIPT_VERSION = 12;
 
 // Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
 const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
@@ -84,7 +84,8 @@ const DEFAULT_PERSONAL_CATEGORIES_ = (function () {
     'Public Transit', 'Rideshare & Taxi', 'Registration & DMV']);
   add('Expense', 'Health & Wellness', ['Doctor', 'Dentist', 'Vision', 'Pharmacy', 'Health Insurance', 'Fitness & Gym']);
   add('Expense', 'Shopping', ['Clothing', 'Electronics', 'Household Supplies', 'Furniture & Housewares', 'Hobbies', 'General Shopping']);
-  add('Expense', 'Travel & Entertainment', ['Travel & Vacation', 'Hotels', 'Airfare', 'Entertainment & Recreation', 'Events & Tickets']);
+  add('Expense', 'Travel', ['Airfare', 'Hotels & Lodging', 'Rental Car & Transportation', 'Travel Meals', 'Activities & Tours', 'Other Travel']);
+  add('Expense', 'Entertainment', ['Movies & Shows', 'Events & Tickets', 'Recreation & Activities', 'Other Entertainment']);
   add('Expense', 'Personal Care', ['Hair & Beauty', 'Laundry & Dry Cleaning']);
   add('Expense', 'Children', ['Childcare', "Kids' Activities", 'School Supplies', 'Allowance']);
   add('Expense', 'Pets', ['Pet Food & Supplies', 'Vet', 'Pet Grooming']);
