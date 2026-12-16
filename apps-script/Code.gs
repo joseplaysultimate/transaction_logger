@@ -22,7 +22,7 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 13;
+const SCRIPT_VERSION = 14;
 
 // Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
 const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
@@ -536,8 +536,10 @@ function saveRow_(tab, row, key, values) {
   if (tab === 'Accounts') v[1] = String(v[1]).replace(/\D/g, '').slice(-4);
   if (tab === 'Categories') { v[1] = canonType_(v[1], 'Expense'); v[2] = canonType_(v[2], 'Rental'); }
   const rows = dataRows_(sh);
+  // Accounts: the same name may appear with different last 4 digits (a replacement card for the same account).
   const dupAt = rows.findIndex((r, i) => (i + 2) !== row && norm_(r[0]) === norm_(v[0]) &&
-    (tab !== 'Categories' || canonType_(r[2], 'Rental') === v[2]));
+    (tab !== 'Categories' || canonType_(r[2], 'Rental') === v[2]) &&
+    (tab !== 'Accounts' || String(r[1] || '').replace(/\D/g, '').slice(-4) === v[1]));
   if (dupAt >= 0) throw new Error('"' + v[0] + '" already exists');
   let target;
   if (row) {
@@ -1085,7 +1087,10 @@ function addNewItems_(n) {
   }
   if (n.account && cleanName_(n.account.name)) {
     const a = n.account, sh = sheet_('Accounts');
-    if (!exists(sh, 0, a.name)) {
+    const l4 = String(a.last4 || '').replace(/\D/g, '').slice(-4);
+    const known = dataRows_(sh).some(r => norm_(r[0]) === norm_(a.name) &&
+      (!l4 || String(r[1] || '').replace(/\D/g, '').slice(-4) === l4));
+    if (!known) {   // new account, or a replacement card (same name, new last 4)
       sh.appendRow([cleanName_(a.name), String(a.last4 || '').replace(/\D/g, '').slice(-4)]);
       sh.getRange(sh.getLastRow(), 2).setNumberFormat('@').setValue(String(a.last4 || '').replace(/\D/g, '').slice(-4));
     }

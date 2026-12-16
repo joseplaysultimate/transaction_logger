@@ -25,7 +25,7 @@ function friendlyError(msg) {
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
 const MIN_SCRIPT_VERSION = 9;
-const LATEST_SCRIPT_VERSION = 13;
+const LATEST_SCRIPT_VERSION = 14;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
@@ -790,7 +790,7 @@ function display(k) {
     case 'unit': return f.unit === 'None' ? 'Whole property' : `Unit ${f.unit}`;
     case 'other_people': return f.other_people.join(', ');
     case 'reimburse': return f.reimburse || 'No';
-    case 'account': { const a = cfg().accounts.find((x) => x.name === f.account); return a && a.last4 ? `${a.name} ••${a.last4}` : String(f.account); }
+    case 'account': return accountLabel(f.account);
     default: return String(f[k]);
   }
 }
@@ -967,6 +967,15 @@ function buildCard(k) {
       ], (v) => {
         const last4 = String(v.last4 || '').replace(/\D/g, '').slice(-4);
         const m = matchName(v.name, accts.map((a) => a.name));
+        if (m.exact && last4 && !accts.some((a) => a.name === m.exact && a.last4 === last4)) {
+          // Same account, new card number (e.g. a replacement card): add the new last 4 under the same name.
+          const a = { name: m.exact, last4 };
+          state.config.accounts.push(a);
+          state.config.accounts.sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()));
+          state.newItems.account = a;
+          f.account = m.exact; toast(`Added card ••${last4} to ${m.exact}`);
+          return rerender();
+        }
         if (m.exact) { f.account = m.exact; return rerender(); }
         if (m.close && confirm(`“${m.close}” already exists. Use it instead?`)) { f.account = m.close; return rerender(); }
         const sameDigits = last4 && accts.find((a) => a.last4 === last4);
@@ -980,7 +989,7 @@ function buildCard(k) {
       });
       return cardShell(k, el('div', {},
         el('div', { class: 'opts' }, opt('+ New', false, () => form.open(), 'new wide'),
-          accts.map((a) => opt(a.last4 ? `${a.name} ••${a.last4}` : a.name, f.account === a.name, () => { f.account = a.name; rerender(); })),
+          [...new Set(accts.map((a) => a.name))].map((name) => opt(accountLabel(name), f.account === name, () => { f.account = name; rerender(); })),
           f.account ? opt('Clear', false, () => { f.account = null; rerender(); }) : null),
         form.el));
     }
@@ -1051,6 +1060,12 @@ function setScope(scope) {
 function scopeToggle() {
   return el('div', { class: 'scope-toggle', role: 'group', 'aria-label': 'Business or personal' },
     ['Business', 'Personal'].map((s) => el('button', { class: state.scope === s ? 'on' : '', 'data-scope': s, onclick: () => setScope(s) }, s)));
+}
+
+/** "Chase - SW Judy ••1161 · ••8320": one label per account, listing every card's last 4. */
+function accountLabel(name) {
+  const digits = cfg().accounts.filter((a) => a.name === name && a.last4).map((a) => `••${a.last4}`);
+  return digits.length ? `${name} ${digits.join(' · ')}` : String(name);
 }
 
 function currentSchedule() {
