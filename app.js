@@ -1,7 +1,7 @@
 'use strict';
 
 /* Shown in Settings and on the Manage page. Bump together with VERSION in sw.js. */
-const APP_VERSION = 17;
+const APP_VERSION = 18;
 
 /* Conditional UI pieces are written as `cond ? el(...) : null`; never render those nulls as the text "null". */
 for (const proto of [Element.prototype, DocumentFragment.prototype]) {
@@ -354,6 +354,12 @@ $('btn-save-manual').addEventListener('click', () => {
   if (!token) return setStatus('setup-status', 'Enter your token.', 'error');
   connect({ url, token });
 });
+$('btn-app-update').addEventListener('click', (e) => withBusy(e.currentTarget, 'Checking…', async () => {
+  const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+  if (reg) { try { await reg.update(); } catch { /* offline */ } }
+  if (reg && (reg.installing || reg.waiting)) { toast('Updating…'); setTimeout(() => location.reload(), 1500); return; }
+  toast(`You have the latest app (version ${APP_VERSION})`);
+}));
 $('btn-refresh').addEventListener('click', (e) => withBusy(e.currentTarget, 'Refreshing…', async () => {
   await refreshConfig(false);
   openSettings();
@@ -1842,7 +1848,24 @@ $('btn-manage').addEventListener('click', () => openManage());
 
 /* ═════════════ Boot ═════════════ */
 function boot() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // When a new version takes over, reload once so the new screens appear right away.
+    let reloaded = false;
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      reloaded = true;
+      if (!['review', 'loading', 'scan', 'context'].includes(state.screen)) location.reload();
+      else toast('App updated. It will refresh after you finish this entry.', 5000);
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        reg.update().catch(() => {});
+        // iPhone often resumes the app instead of restarting it: check for updates on resume too.
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+      })
+      .catch(() => {});
+  }
 
   const m = location.hash.match(/^#join=(.+)$/);
   if (m) {

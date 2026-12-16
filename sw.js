@@ -1,5 +1,5 @@
-// Bump VERSION whenever any app file changes so phones pick up the update.
-const VERSION = 'txl-v17';
+// Bump VERSION (and APP_VERSION in app.js) whenever any app file changes.
+const VERSION = 'txl-v18';
 const SHELL = [
   './',
   'index.html',
@@ -11,8 +11,14 @@ const SHELL = [
   'icons/apple-touch-icon.png',
 ];
 
+// Install: download every file fresh ({cache: 'reload'} skips the browser's HTTP cache,
+// which GitHub Pages sets to 10 minutes and would otherwise hand back the old files).
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(
+    caches.open(VERSION)
+      .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -23,24 +29,26 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Same-origin GETs: serve from cache instantly, refresh the cache in the background.
-// Everything else (the Google Apps Script API) goes straight to the network.
+// Same-origin GETs: network first (fresh files whenever online, with a short timeout),
+// falling back to the saved copy when offline. The Google Apps Script API is not touched.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.open(VERSION).then(async (cache) => {
-      const key = req.mode === 'navigate' ? 'index.html' : req;
+  event.respondWith((async () => {
+    const cache = await caches.open(VERSION);
+    const key = req.mode === 'navigate' ? 'index.html' : req;
+    try {
+      const res = await Promise.race([
+        fetch(req, { cache: 'no-cache' }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000)),
+      ]);
+      if (res.ok) cache.put(key, res.clone());
+      return res;
+    } catch {
       const cached = await cache.match(key, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (res.ok) cache.put(key, res.clone());
-          return res;
-        })
-        .catch(() => cached);
-      return cached || network;
-    })
-  );
+      return cached || Response.error();
+    }
+  })());
 });
