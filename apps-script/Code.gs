@@ -22,7 +22,7 @@ const DEFAULT_APP_URL = 'https://joseplaysultimate.github.io/transaction_logger/
 
 // Bump SCRIPT_VERSION on every change to this file. The phone app compares it with its
 // MIN_SCRIPT_VERSION (oldest script it works with) and LATEST_SCRIPT_VERSION (newest available).
-const SCRIPT_VERSION = 10;
+const SCRIPT_VERSION = 11;
 
 // Where "Update & deploy" fetches the latest Code.gs and appsscript.json from.
 const UPDATE_BASE_URL = 'https://raw.githubusercontent.com/joseplaysultimate/transaction_logger/main/apps-script/';
@@ -358,6 +358,7 @@ const INVITE_HTML_ = `<!doctype html><html><head><base target="_top">
 function doGet(e) {
   try {
     const who = authUser_(e && e.parameter && e.parameter.token);
+    autoRepair_();
     const cfg = getConfig_();
     cfg.user = who.name;
     cfg.role = who.role;
@@ -374,6 +375,7 @@ function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const who = authUser_(body.token);
+    autoRepair_();
     const user = who.name;
     if (body.action === 'manage') return json_(Object.assign({ scriptVersion: SCRIPT_VERSION }, manage_(body, who)));
     if (body.action === 'parse') return json_(Object.assign({ ok: true, scriptVersion: SCRIPT_VERSION }, parse_(body)));
@@ -389,6 +391,23 @@ function json_(obj) {
 }
 
 function auth_(token) { return authUser_(token).name; }
+
+/** After an update, run Set up / Repair once automatically (new columns, tabs, default lists). */
+function autoRepair_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('SCHEMA_VERSION') === String(SCRIPT_VERSION)) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    if (props.getProperty('SCHEMA_VERSION') === String(SCRIPT_VERSION)) return;
+    ensureStructure_();
+    props.setProperty('SCHEMA_VERSION', String(SCRIPT_VERSION));
+  } catch (e) {
+    console.error('autoRepair_ failed: ' + (e && e.stack || e));
+  } finally {
+    lock.releaseLock();
+  }
+}
 
 /** Returns {name, role}. If nobody is an Admin yet, the first active user becomes Admin. */
 function authUser_(token) {
@@ -1289,8 +1308,15 @@ function ensureStructure_() {
       if (!dataRows_(sh).some(r => String(r[0]).trim())) {
         sh.getRange(2, 1, DEFAULT_CATEGORIES_.length, 3).setValues(DEFAULT_CATEGORIES_);
       }
-      if (!dataRows_(sh).some(r => canonType_(r[2], '') === PERSONAL)) {
-        sh.getRange(sh.getLastRow() + 1, 1, DEFAULT_PERSONAL_CATEGORIES_.length, 3).setValues(DEFAULT_PERSONAL_CATEGORIES_);
+      // Add the default Personal categories once, filling in only the ones that are missing
+      // (so a category someone already added with "+ New" doesn't block the whole list).
+      const props = PropertiesService.getScriptProperties();
+      if (props.getProperty('PERSONAL_SEEDED') !== '1') {
+        const have = {};
+        dataRows_(sh).forEach(r => { if (canonType_(r[2], '') === PERSONAL) have[norm_(r[0])] = true; });
+        const missing = DEFAULT_PERSONAL_CATEGORIES_.filter(r => !have[norm_(r[0])]);
+        if (missing.length) sh.getRange(sh.getLastRow() + 1, 1, missing.length, 3).setValues(missing);
+        props.setProperty('PERSONAL_SEEDED', '1');
       }
       sh.getRange(1, 1).setNote('Format "<Volant category>: <detail>". The part before ": " is what Volant\'s workbooks call the General Account.');
       sh.getRange(1, 2).setNote('Income or Expense.');

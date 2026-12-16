@@ -3,7 +3,7 @@
 /* The Google script reports SCRIPT_VERSION. Raise MIN only when this app needs a newer script;
    raise LATEST whenever a new Code.gs is published. */
 const MIN_SCRIPT_VERSION = 9;
-const LATEST_SCRIPT_VERSION = 10;
+const LATEST_SCRIPT_VERSION = 11;
 const UPDATE_HELP_URL = 'https://github.com/joseplaysultimate/transaction_logger/blob/main/INSTALL.md#updating-the-script';
 
 /* ═════════════ Utilities ═════════════ */
