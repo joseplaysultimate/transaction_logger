@@ -46,5 +46,5 @@ This repository contains only code. Your transactions, receipts, property list, 
 
 - Changed `apps-script/Code.gs`? Raise `SCRIPT_VERSION` at the top of it, and `LATEST_SCRIPT_VERSION` at the top of `app.js`.
 - Does the phone app now *need* the new script (a new field or action)? Also raise `MIN_SCRIPT_VERSION` in `app.js`. Households on older scripts will see the update banner.
-- Changed any phone-app file? Raise `VERSION` in `sw.js` so phones download the update.
+- Changed any phone-app file? Raise `VERSION` in `sw.js` and `APP_VERSION` at the top of `app.js` (same number) so phones download the update and show the new version.
 

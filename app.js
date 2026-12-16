@@ -1,5 +1,16 @@
 'use strict';
 
+/* Shown in Settings and on the Manage page. Bump together with VERSION in sw.js. */
+const APP_VERSION = 17;
+
+/* Conditional UI pieces are written as `cond ? el(...) : null`; never render those nulls as the text "null". */
+for (const proto of [Element.prototype, DocumentFragment.prototype]) {
+  for (const fn of ['append', 'prepend', 'replaceChildren']) {
+    const orig = proto[fn];
+    proto[fn] = function (...kids) { return orig.apply(this, kids.filter((k) => k !== null && k !== undefined && k !== false)); };
+  }
+}
+
 /* Every press should look pressed: iOS only shows :active styles when a touch listener exists. */
 document.addEventListener('touchstart', () => {}, { passive: true });
 
@@ -293,6 +304,7 @@ function openSettings() {
     $('lists-updated').textContent = state.configAt
       ? `Lists last updated ${new Date(state.configAt).toLocaleString()}` : '';
     const v = state.config.scriptVersion || 0;
+    $('app-version').textContent = `App version ${APP_VERSION}`;
     $('script-version').textContent = scriptTooOld()
       ? `Sheet script version ${v || 'unknown'}: too old (needs ${MIN_SCRIPT_VERSION}). Ask the Sheet owner to update it.`
       : v < LATEST_SCRIPT_VERSION ? `Sheet script version ${v}. Update available (version ${LATEST_SCRIPT_VERSION}).`
@@ -301,6 +313,14 @@ function openSettings() {
 }
 
 /** True when the connected Sheet's script is older than this app needs. */
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+
+function versionText() {
+  const v = state.config ? state.config.scriptVersion || 0 : 0;
+  const latest = (state.manage && state.manage.info && state.manage.info.latestVersion) || LATEST_SCRIPT_VERSION;
+  return `App version ${APP_VERSION} · Sheet script version ${v || '?'}` + (v && v < latest ? ` (update ${latest} available)` : ' (up to date)');
+}
+
 function scriptTooOld() {
   return !!(state.config && (state.config.scriptVersion || 0) < MIN_SCRIPT_VERSION);
 }
@@ -1561,9 +1581,9 @@ function renderManage(view, arg) {
   const info = state.manage.info;
   body.append(
     el('p', { class: 'muted small' }, `Signed in as ${c.user || '?'} · ${isAdmin() ? 'Admin' : 'User'}`),
-    menuItem('🏠', 'Properties', `${c.properties.length} properties`, () => renderManage('list', 'Properties')),
-    menuItem('💳', 'Accounts', `${c.accounts.length} accounts`, () => renderManage('list', 'Accounts')),
-    menuItem('🧾', 'Categories', `${c.categories.length} categories`, () => renderManage('list', 'Categories')),
+    menuItem('🏠', 'Properties', plural(c.properties.length, 'property', 'properties'), () => renderManage('list', 'Properties')),
+    menuItem('💳', 'Accounts', plural(c.accounts.length, 'account'), () => renderManage('list', 'Accounts')),
+    menuItem('🧾', 'Categories', plural(c.categories.length, 'category', 'categories'), () => renderManage('list', 'Categories')),
     isAdmin() ? menuItem('👥', 'Users', 'Add people, invite links, roles', () => renderManage('users')) : null,
     menuItem('💵', 'Reimbursements', 'Expenses waiting to be paid back', () => renderManage('reimb')),
     menuItem('📧', 'Reports', 'Email the Volant summary and CSVs', () => renderManage('reports')),
@@ -1571,6 +1591,7 @@ function renderManage(view, arg) {
       ? `Version ${info.latestVersion} available (you have ${v})` : `Version ${v}${info && info.latestVersion ? ' · up to date' : ''}`, () => renderManage('update')) : null,
   );
   if (!isAdmin()) body.append(el('p', { class: 'muted small' }, 'Only Admins can edit or delete items, manage users and install updates.'));
+  body.append(el('p', { class: 'muted small version-line' }, versionText()));
 }
 
 /* Lists: Properties / Accounts / Categories */
